@@ -19,10 +19,11 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from agent_sandbox.runtime.safety import check_no_special_files
 from agent_sandbox.tasks import LoadedTask, discover_tasks
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from rlvr_lab.schemas.completion import ModelCompletion, PatchAction
+from rlvr_lab.schemas.completion import ModelCompletion, PatchAction, validate_safe_file_key
 
 DEFAULT_TASKS_DIR = Path(__file__).resolve().parents[4] / "tiny-agent-sandbox" / "tasks"
 DEFAULT_EVAL_SANDBOX_IDS = frozenset({"async-retry-backoff", "log-redactor"})
@@ -54,6 +55,16 @@ class ExportedTask(BaseModel):
     timeout_sec: int = Field(default=15, ge=1)
     base_image: str = Field(default="tiny-agent-sandbox-py:local", min_length=1)
 
+    @field_validator("setup_files")
+    @classmethod
+    def validate_setup_file_keys(cls, files: dict[str, str]) -> dict[str, str]:
+        return {validate_safe_file_key(k, allow_tests_prefix=False): v for k, v in files.items()}
+
+    @field_validator("tests_files")
+    @classmethod
+    def validate_tests_file_keys(cls, files: dict[str, str]) -> dict[str, str]:
+        return {validate_safe_file_key(k, allow_tests_prefix=True): v for k, v in files.items()}
+
 
 def _format_prompt(instruction: str, setup_files: dict[str, str]) -> str:
     sections = [instruction.strip(), "", "Workspace files:"]
@@ -65,6 +76,7 @@ def _format_prompt(instruction: str, setup_files: dict[str, str]) -> str:
 
 
 def _read_dir_files(root: Path) -> dict[str, str]:
+    check_no_special_files(root)
     return {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*"))
@@ -88,7 +100,20 @@ def unified_diff_to_patch_actions(patch_text: str) -> list[PatchAction]:
         new_hdr = lines[idx + 1][4:].strip().split("\t", 1)[0]
         idx += 2
 
-        rel = new_hdr if new_hdr != "/dev/null" else old_hdr
+        if old_hdr == "/dev/null":
+            target = new_hdr[2:] if new_hdr.startswith("b/") else new_hdr
+            raise ValueError(
+                f"pure-addition diff (/dev/null) is not supported by exact-match PatchAction: "
+                f"{target!r}"
+            )
+        if new_hdr == "/dev/null":
+            target = old_hdr[2:] if old_hdr.startswith("a/") else old_hdr
+            raise ValueError(
+                f"pure-deletion diff (/dev/null) is not supported by exact-match PatchAction: "
+                f"{target!r}"
+            )
+
+        rel = new_hdr
         if rel.startswith(("a/", "b/")):
             rel = rel[2:]
 
@@ -538,6 +563,13 @@ def export_dataset(
 ) -> dict[str, Path | int]:
     """Export disjoint ``train.jsonl`` and ``eval.jsonl`` datasets."""
     sandbox_tasks = discover_tasks(tasks_dir)
+    discovered_ids = {t.manifest.task_id for t in sandbox_tasks}
+    missing_eval_ids = sorted(eval_sandbox_ids - discovered_ids)
+    if missing_eval_ids:
+        raise ValueError(
+            f"Unknown task IDs in eval_sandbox_ids: {missing_eval_ids} "
+            f"(available: {sorted(discovered_ids)})"
+        )
     records = [_export_sandbox_task(t, eval_ids=eval_sandbox_ids) for t in sandbox_tasks]
     if include_variants:
         records.extend(_build_synthetic_variants())

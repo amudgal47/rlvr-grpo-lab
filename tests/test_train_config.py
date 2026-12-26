@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
-from rlvr_lab.train.modal_app import build_modal_job_spec
+from rlvr_lab.data.exporter import load_jsonl
+from rlvr_lab.rewards.executor import HardenedSubprocessExecutor
+from rlvr_lab.rewards.functions import sparse_verifier_reward
+from rlvr_lab.train.modal_app import (
+    DEFAULT_MODAL_TRAIN_FILE,
+    TINY_AGENT_SANDBOX_PIP_SPEC,
+    build_modal_job_spec,
+    validate_reward_mode,
+)
 from rlvr_lab.train.runcrate_job import build_runcrate_command
 from rlvr_lab.train.train_grpo import (
     DEFAULT_LORA_TARGET_MODULES,
     DEFAULT_MODEL_NAME,
     apply_vram_env,
     build_grpo_settings,
+    build_training_rows,
 )
 
 
@@ -68,12 +78,66 @@ def test_apply_vram_env_sets_allocator_vars(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_runcrate_and_modal_launchers() -> None:
-    cmd = build_runcrate_command(reward_mode="shaped", executor_kind="docker", smoke_test=True)
+    cmd = build_runcrate_command(
+        model_name="Qwen/Qwen3-0.6B",
+        reward_mode="shaped",
+        executor_kind="docker",
+        smoke_test=True,
+        max_completion_length=256,
+        learning_rate=2e-5,
+    )
     assert "--reward" in cmd and "shaped" in cmd
     assert "--executor" in cmd and "docker" in cmd
+    assert "--max-completion-length" in cmd and "256" in cmd
+    assert "--learning-rate" in cmd and "2e-05" in cmd
     assert "--smoke-test" in cmd
 
     spec = build_modal_job_spec(reward_mode="sparse", smoke_test=True, gpu="L4")
     assert spec["executor"] == "modal.Sandbox"
     assert spec["gpu"] == "L4"
+    assert spec["train_file"] == DEFAULT_MODAL_TRAIN_FILE == "/data/train.jsonl"
+    assert "v0.2.1" in TINY_AGENT_SANDBOX_PIP_SPEC
     assert spec["settings"]["executor_kind"] == "modal"  # type: ignore[index]
+
+
+def test_modal_invalid_reward_mode_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="Unsupported reward_mode"):
+        validate_reward_mode("spares")
+    with pytest.raises(ValueError, match="Unsupported reward_mode"):
+        build_modal_job_spec(reward_mode="invalid")
+
+
+def test_build_grpo_settings_validates_hyperparameters() -> None:
+    with pytest.raises(ValueError, match="model_name"):
+        build_grpo_settings(model_name="   ")
+    with pytest.raises(ValueError, match="max_completion_length"):
+        build_grpo_settings(max_completion_length=0)
+    with pytest.raises(ValueError, match="learning_rate"):
+        build_grpo_settings(learning_rate=0.0)
+    with pytest.raises(ValueError, match="learning_rate"):
+        build_grpo_settings(learning_rate=-1e-5)
+
+
+def test_build_training_rows_serializes_json_and_roundtrips_rewards() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    records = load_jsonl(repo_root / "data" / "train.jsonl")
+    rows = build_training_rows(records)
+    assert len(rows) == len(records)
+    for row in rows:
+        assert "setup_files" not in row
+        assert "tests_files" not in row
+        assert "gold_completion_json" not in row
+        assert isinstance(row["setup_files_json"], str)
+        assert isinstance(row["tests_files_json"], str)
+
+    first_row = rows[0]
+    first_rec = records[0]
+    score = sparse_verifier_reward(
+        [first_rec.gold_completion_json],
+        setup_files_json=[first_row["setup_files_json"]],
+        tests_files_json=[first_row["tests_files_json"]],
+        task_id=[first_row["task_id"]],
+        timeout_sec=[first_row["timeout_sec"]],
+        executor=HardenedSubprocessExecutor(),
+    )
+    assert score == [1.0]

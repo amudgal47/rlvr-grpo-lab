@@ -49,7 +49,9 @@ def compute_zero_std_rate(grouped_rewards: Sequence[Sequence[float]]) -> float:
     """Fraction of GRPO prompt groups with zero reward variance (no learning signal)."""
     if not grouped_rewards:
         return 0.0
-    zero_groups = sum(1 for group in grouped_rewards if _std(group) == 0.0)
+    zero_groups = sum(
+        1 for group in grouped_rewards if math.isclose(_std(group), 0.0, abs_tol=1e-12)
+    )
     return round(zero_groups / len(grouped_rewards), 6)
 
 

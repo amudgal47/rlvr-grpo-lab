@@ -7,12 +7,15 @@ or ``trl``. Heavy GPU dependencies are imported lazily only inside ``run_trainin
 from __future__ import annotations
 
 import argparse
+import json
+import math
 import os
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from rlvr_lab.data.exporter import load_jsonl
+from rlvr_lab.data.exporter import ExportedTask, load_jsonl
 from rlvr_lab.rewards.executor import get_executor
 from rlvr_lab.rewards.functions import shaped_verifier_reward, sparse_verifier_reward
 
@@ -104,6 +107,12 @@ def build_grpo_settings(
     learning_rate: float = 1e-5,
 ) -> GrpoRunSettings:
     """Build a GRPO configuration enforcing all mandatory VRAM and tokenizer guardrails."""
+    if not isinstance(model_name, str) or not model_name.strip():
+        raise ValueError("model_name must be a non-empty string")
+    if max_completion_length < 1:
+        raise ValueError("max_completion_length must be >= 1")
+    if not math.isfinite(learning_rate) or learning_rate <= 0:
+        raise ValueError("learning_rate must be a positive finite number")
     if reward_mode not in ("sparse", "shaped"):
         raise ValueError(f"Unsupported reward_mode {reward_mode!r}; choose 'sparse' or 'shaped'")
     if executor_kind not in ("subprocess", "docker", "modal"):
@@ -138,6 +147,28 @@ def build_grpo_settings(
     )
 
 
+def build_training_rows(records: Sequence[ExportedTask]) -> list[dict[str, Any]]:
+    """Convert ``ExportedTask`` records into homogeneous HF ``Dataset.from_list`` rows.
+
+    Serializes ``setup_files`` and ``tests_files`` as JSON strings to avoid Arrow
+    heterogeneous-dict schema crashes and drops unused ``gold_completion_json``.
+    """
+    return [
+        {
+            "task_id": r.task_id,
+            "split": r.split,
+            "source": r.source,
+            "prompt": r.prompt,
+            "setup_files_json": json.dumps(r.setup_files),
+            "tests_files_json": json.dumps(r.tests_files),
+            "expected_files": list(r.expected_files),
+            "timeout_sec": r.timeout_sec,
+            "base_image": r.base_image,
+        }
+        for r in records
+    ]
+
+
 def apply_vram_env(settings: GrpoRunSettings) -> None:
     """Apply allocator env vars before initializing CUDA/PyTorch."""
     for key, value in settings.env_vars.items():
@@ -158,7 +189,7 @@ def run_training(settings: GrpoRunSettings) -> Path:
         ) from exc
 
     records = load_jsonl(Path(settings.train_file))
-    dataset = Dataset.from_list([r.model_dump() for r in records])
+    dataset = Dataset.from_list(build_training_rows(records))
 
     tokenizer = AutoTokenizer.from_pretrained(settings.model_name)
     tokenizer.padding_side = settings.padding_side
@@ -189,9 +220,10 @@ def run_training(settings: GrpoRunSettings) -> Path:
     trainer.train()
 
     out_path = Path(settings.output_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    trainer.save_model(str(out_path))
-    tokenizer.save_pretrained(str(out_path))
+    if not settings.smoke_test:
+        out_path.mkdir(parents=True, exist_ok=True)
+        trainer.save_model(str(out_path))
+        tokenizer.save_pretrained(str(out_path))
     return out_path
 
 

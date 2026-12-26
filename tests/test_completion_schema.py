@@ -41,6 +41,31 @@ def test_accepts_whitespace_around_pure_json() -> None:
     assert comp is not None
 
 
+def test_accepts_literal_think_tag_inside_patch_code() -> None:
+    raw = json.dumps(
+        {
+            "summary": "Add regex stripping reasoning markers from trace logs.",
+            "patches": [
+                {
+                    "path": "redactor.py",
+                    "old": "return text",
+                    "new": 'return re.sub(r"<think>.*?</think>", "", text)',
+                }
+            ],
+        }
+    )
+    comp, err = parse_model_completion(raw)
+    assert err is None
+    assert comp is not None
+    assert "<think>" in comp.patches[0].new
+
+
+def test_rejects_none_completion() -> None:
+    comp, err = parse_model_completion(None)  # type: ignore[arg-type]
+    assert comp is None
+    assert err is not None and "string" in err
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -51,6 +76,12 @@ def test_accepts_whitespace_around_pure_json() -> None:
         json.dumps(_valid_payload()) + " trailing junk",
         "<think>reasoning</think>" + json.dumps(_valid_payload()),
         json.dumps(_valid_payload(summary="<think>secret</think> done")),
+        (
+            '{"summary": "\\u003cthink\\u003esecret\\u003c/think\\u003e", '
+            '"patches": [{"path": "basket.py", "old": "a", "new": "b"}]}'
+        ),
+        json.dumps(_valid_payload(summary="")),
+        json.dumps(_valid_payload(summary="   \t\n  ")),
         json.dumps(_valid_payload(extra_key="nope")),
         json.dumps(
             {

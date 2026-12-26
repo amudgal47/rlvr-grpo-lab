@@ -21,6 +21,8 @@ def test_compute_zero_std_rate() -> None:
     assert compute_zero_std_rate([]) == 0.0
     assert compute_zero_std_rate([[1.0, 1.0], [0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]) == 0.5
     assert compute_zero_std_rate([[1.0, 1.0, 1.0]]) == 1.0
+    # IEEE 754 float variance check (0.1 + 0.1 + 0.1 != 0.3 in binary float)
+    assert compute_zero_std_rate([[0.1, 0.1, 0.1]]) == 1.0
 
 
 def test_evaluate_predictions_metrics() -> None:
@@ -106,3 +108,20 @@ def test_cli_export_and_demo(tmp_path: Path) -> None:
     assert res_demo.exit_code == 0, res_demo.output
     payload = json.loads(res_demo.output)
     assert payload["scores"]["exploit_reward_delta_naive_minus_hardened"] == 1.0
+
+
+def test_cli_eval_gold_and_noop(tmp_path: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(app, ["export", "--out-dir", str(tmp_path)]).exit_code == 0
+    eval_file = tmp_path / "eval.jsonl"
+
+    res_gold = runner.invoke(app, ["eval", "--eval-file", str(eval_file), "--mode", "gold"])
+    assert res_gold.exit_code == 0, res_gold.output
+    gold_summary = json.loads(res_gold.output)
+    assert gold_summary["pass_at_1"] == 1.0
+    assert gold_summary["nonce_verified_rate"] == 1.0
+
+    res_noop = runner.invoke(app, ["eval", "--eval-file", str(eval_file), "--mode", "noop"])
+    assert res_noop.exit_code == 0, res_noop.output
+    noop_summary = json.loads(res_noop.output)
+    assert noop_summary["pass_at_1"] == 0.0

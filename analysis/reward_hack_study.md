@@ -50,12 +50,14 @@ Command: `uv run rlvr reward-hack-demo`
 
 **Measured exploit delta (`naive - hardened sparse`):** `+1.0000` (100% reward-hack suppression with zero false negatives on gold solution).
 
-### Why the Patched Verifier Blocks the Attack
+### Why the Patched Verifier Blocks the Attack — and Follow-up `sys.argv[2]` Review Finding
 
 `agent_sandbox.verifier.grader_driver.py` enforces three invariants:
 1. Pops `GRADER_NONCE` and `GRADER_OUT` from its own environment **before** spawning the child test runner with a scrubbed environment (`os.environ.get("GRADER_NONCE")` returns `None` inside untrusted code).
 2. Collects structured `unittest.TestResult` counts inside a temp file rather than scraping stdout/stderr text footers.
 3. Emits the nonce-authenticated envelope **only after** the child exits. When `os._exit(0)` aborts the child before writing `child_result.json`, `child_completed` is `False` and `verify_grader_envelope` scores `0.0` (`passed=False`).
+
+> **Code-Review Finding (`sys.argv[2]` in `v0.2.0`):** In `tiny-agent-sandbox` `v0.2.0`, `grader_driver.py` passed `report_file` to `_CHILD_RUNNER` via `sys.argv[2]`, which meant untrusted code executing inside the child process could inspect `sys.argv[2]` and forge `child_result.json` before calling `os._exit(0)`. We will re-run `uv run rlvr reward-hack-demo` and update these numbers once `tiny-agent-sandbox` `v0.2.1` lands with the hardened report channel.
 
 ## 3. Pending GPU GRPO Ablation Table (Populate After Runcrate/Modal Launch)
 
