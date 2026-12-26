@@ -1,0 +1,68 @@
+[project]
+name = "rlvr-grpo-lab"
+version = "0.1.0"
+description = "RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.0) with strict JSON completion contracts, nonce-authenticated verifier rewards, and pluggable CPU/Docker/Modal executors."
+readme = "README.md"
+authors = [
+    { name = "Anant", email = "nntmdgl@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.10",
+    "pyyaml>=6.0",
+    "typer>=0.15",
+    # Local editable dependency for macOS/local dev (pinned at v0.2.0 / d6c02e9).
+    # For remote GPU/CI builds, replace source with:
+    # tiny-agent-sandbox = { git = "https://github.com/<org>/tiny-agent-sandbox.git", tag = "v0.2.0" }
+    "tiny-agent-sandbox",
+]
+
+[project.optional-dependencies]
+train = [
+    "torch>=2.5",
+    "transformers>=4.49",
+    "datasets>=3.2",
+    "trl>=1.3.0",
+    "peft>=0.14",
+    "accelerate>=1.3",
+    "liger-kernel>=0.5",
+]
+modal = [
+    "modal>=0.73",
+]
+
+[project.scripts]
+rlvr = "rlvr_lab.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "rlvr_lab"
+
+[tool.uv.sources]
+tiny-agent-sandbox = { path = "../tiny-agent-sandbox", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "docker: integration test requiring a running Docker daemon",
+    "gpu: integration test requiring CUDA GPU and train extras",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/rlvr_lab/cli.py" = ["B008"]
