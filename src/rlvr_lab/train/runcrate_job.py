@@ -17,6 +17,8 @@ from typing import Literal
 from rlvr_lab.rewards.functions import DEFAULT_MAX_CHARS, DEFAULT_PENALTY_WINDOW_CHARS
 from rlvr_lab.train.train_grpo import (
     DEFAULT_MODEL_NAME,
+    EXECUTOR_CHOICES,
+    ExecutorKind,
     apply_vram_env,
     build_grpo_settings,
     run_training,
@@ -27,7 +29,7 @@ def build_runcrate_command(
     *,
     model_name: str = DEFAULT_MODEL_NAME,
     reward_mode: Literal["sparse", "shaped"] = "sparse",
-    executor_kind: Literal["docker", "modal", "subprocess"] = "docker",
+    executor_kind: ExecutorKind = "docker",
     smoke_test: bool = True,
     train_file: str = "data/train.jsonl",
     output_dir: str = "outputs/runcrate-grpo",
@@ -85,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Runcrate GPU GRPO launcher (native Docker)")
     parser.add_argument("--model-name", default=DEFAULT_MODEL_NAME)
     parser.add_argument("--reward", choices=("sparse", "shaped"), default="sparse")
-    parser.add_argument("--executor", choices=("docker", "modal", "subprocess"), default="docker")
+    parser.add_argument("--executor", choices=EXECUTOR_CHOICES, default="docker")
     parser.add_argument("--train-file", default="data/train.jsonl")
     parser.add_argument("--output-dir", default="outputs/runcrate-grpo")
     parser.add_argument("--max-steps", type=int, default=20)

@@ -71,7 +71,10 @@ def cmd_eval(
     ),
     executor: str = typer.Option(
         "subprocess",
-        help="Verifier executor backend: 'subprocess', 'docker', or 'modal'.",
+        help=(
+            "Verifier executor backend: 'subprocess', 'docker', 'modal', "
+            "'gvisor', or 'firecracker'."
+        ),
     ),
     max_chars: int = typer.Option(
         DEFAULT_MAX_CHARS,

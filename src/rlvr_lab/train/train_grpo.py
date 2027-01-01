@@ -27,6 +27,8 @@ from rlvr_lab.rewards.functions import (
 )
 
 DEFAULT_MODEL_NAME = "Qwen/Qwen3-0.6B"
+EXECUTOR_CHOICES: tuple[str, ...] = ("subprocess", "docker", "modal", "gvisor", "firecracker")
+ExecutorKind = Literal["subprocess", "docker", "modal", "gvisor", "firecracker"]
 DEFAULT_LORA_TARGET_MODULES: tuple[str, ...] = (
     "q_proj",
     "k_proj",
@@ -56,7 +58,7 @@ class GrpoRunSettings:
     train_file: str = "data/train.jsonl"
     output_dir: str = "outputs/grpo-qwen3-0.6b"
     reward_mode: Literal["sparse", "shaped"] = "sparse"
-    executor_kind: Literal["subprocess", "docker", "modal"] = "docker"
+    executor_kind: ExecutorKind = "docker"
     smoke_test: bool = False
     max_steps: int = 20
     num_generations: int = 4
@@ -133,7 +135,7 @@ def build_grpo_settings(
     train_file: str | Path = "data/train.jsonl",
     output_dir: str | Path = "outputs/grpo-qwen3-0.6b",
     reward_mode: Literal["sparse", "shaped"] = "sparse",
-    executor_kind: Literal["subprocess", "docker", "modal"] = "docker",
+    executor_kind: ExecutorKind = "docker",
     smoke_test: bool = False,
     max_steps: int = 20,
     max_completion_length: int = 512,
@@ -169,10 +171,9 @@ def build_grpo_settings(
         raise ValueError("enable_thinking must be a boolean")
     if reward_mode not in ("sparse", "shaped"):
         raise ValueError(f"Unsupported reward_mode {reward_mode!r}; choose 'sparse' or 'shaped'")
-    if executor_kind not in ("subprocess", "docker", "modal"):
-        raise ValueError(
-            f"Unsupported executor_kind {executor_kind!r}; choose 'subprocess', 'docker', 'modal'"
-        )
+    if executor_kind not in EXECUTOR_CHOICES:
+        choices = ", ".join(repr(c) for c in EXECUTOR_CHOICES)
+        raise ValueError(f"Unsupported executor_kind {executor_kind!r}; choose {choices}")
     effective_steps = 2 if smoke_test else _validate_positive_int(max_steps, "max_steps")
 
     return GrpoRunSettings(
@@ -322,11 +323,11 @@ def apply_vram_env(settings: GrpoRunSettings) -> None:
 def run_training(settings: GrpoRunSettings) -> Path:
     """Run GRPO LoRA training on GPU using lazy imports for heavy ML packages.
 
-    Raises ``NotImplementedError`` if ``kl_coef > 0.0`` or ``entropy_coef > 0.0``, because
+    Raises ``NotImplementedError`` if ``kl_coef != 0.0`` or ``entropy_coef != 0.0``, because
     those coefficients are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
     (``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper only).
     """
-    if settings.kl_coef > 0.0 or settings.entropy_coef > 0.0:
+    if settings.kl_coef != 0.0 or settings.entropy_coef != 0.0:
         raise NotImplementedError(
             "kl_coef and entropy_coef are not yet wired into TRL GRPOConfig/GRPOTrainer "
             "(apply_policy_regularizers() is a pure-Python offline/post-hoc reward helper only, "
@@ -402,9 +403,7 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--train-file", default=argparse.SUPPRESS)
     parser.add_argument("--output-dir", default=argparse.SUPPRESS)
     parser.add_argument("--reward", choices=("sparse", "shaped"), default=argparse.SUPPRESS)
-    parser.add_argument(
-        "--executor", choices=("docker", "modal", "subprocess"), default=argparse.SUPPRESS
-    )
+    parser.add_argument("--executor", choices=EXECUTOR_CHOICES, default=argparse.SUPPRESS)
     parser.add_argument("--max-steps", type=int, default=argparse.SUPPRESS)
     parser.add_argument("--max-completion-length", type=int, default=argparse.SUPPRESS)
     parser.add_argument("--learning-rate", type=float, default=argparse.SUPPRESS)

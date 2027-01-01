@@ -37,7 +37,7 @@ flowchart TD
         PAR["parse_model_completion() (ModelCompletion)"]
         MAT["Temp workspace + tests materialization"]
         PAT["apply_patch_action() (modify/create/delete)"]
-        EXEC["VerifierExecutor (subprocess | docker | modal)"]
+        EXEC["VerifierExecutor (subprocess | docker | modal | gvisor | firecracker)"]
         DRV["grader_driver.py (nonce + os.pipe in v0.2.1)"]
         ENV["verify_grader_envelope()"]
         SCR["sparse_verifier_reward / shaped_verifier_reward"]
@@ -58,7 +58,7 @@ flowchart TD
 
 Key architectural separation:
 - **Zero trainer-process execution:** Model-generated patches are never imported or executed in the Python process running `GRPOTrainer` or `rlvr eval`.
-- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 101 active CPU tests run fast without CUDA or Docker (`pyarrow` round-trip table test skips cleanly when `pyarrow` is absent).
+- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 112 active CPU tests run fast without CUDA or Docker (`pyarrow` round-trip table test skips cleanly when `pyarrow` is absent).
 
 ---
 
@@ -139,16 +139,18 @@ Source: `src/rlvr_lab/rewards/executor.py`
 
 All backends implement the `VerifierExecutor` protocol (`name: str`, `verify(*, task_id, workspace_dir, tests_dir, timeout_sec=15, base_image="tiny-agent-sandbox-py:local") -> VerifierResult`) and share `_sanitize_task_id()` (`^[a-z0-9][a-z0-9_-]*$`, falling back to `"rlvr-task"`).
 
-| Feature | `HardenedSubprocessExecutor` | `DockerSandboxExecutor` | `ModalSandboxExecutor` |
-| --- | --- | --- | --- |
-| Primary target | Local CPU dev / unit tests (macOS/Linux) | Local Docker or Runcrate dedicated GPU | Serverless Modal GPUs (no Docker daemon) |
-| Underlying runner | Out-of-process `grader_driver.py` | `agent_sandbox.verifier.SeparateVerifier` | `modal.Sandbox.create` + `_MODAL_BOOTSTRAP_SCRIPT` |
-| OS filesystem/network isolation | **None** (anti-spoof + timeout hygiene only) | Container isolation via `SeparateVerifier` | Modal Sandbox isolation + `block_network=True` |
-| Payload delivery | Temp files + scrubbed env (`GRADER_*`) | Temp dir copy (`symlinks=False`) + `check_no_special_files` | **stdin JSON payload** (`sb.stdin.write(...)`) |
-| Binary file preservation | Direct filesystem access | `shutil.copytree` | Base64-encoded `workspace_binary_files` / `tests_binary_files` |
-| Symlink / special-file guards | Delegates workspace/tests paths to `grader_driver.py` | `check_no_special_files(resolved_tests)` + `symlinks=False` | `check_no_special_files` + `validate_safe_file_key` + `target.is_relative_to(root_resolved)` on host AND `_safe_target()` inside sandbox |
-| Resource limits | POSIX `preexec_fn`: `RLIMIT_CPU = max(timeout_sec + 2, 5)`, `RLIMIT_AS = 512 MB` (best-effort) | Container runtime limits via `SeparateVerifier` | Sandbox wall timeout `timeout_sec + 20` |
-| Nonce verification | `secrets.token_hex(16)` + `verify_grader_envelope` | Handled by `SeparateVerifier` | `secrets.token_hex(16)` + `verify_grader_envelope` |
+| Feature | `HardenedSubprocessExecutor` | `DockerSandboxExecutor` | `ModalSandboxExecutor` | `gVisorExecutor` | `FirecrackerExecutor` (skeleton) |
+| --- | --- | --- | --- | --- | --- |
+| Primary target | Local CPU dev / unit tests (macOS/Linux) | Local Docker or Runcrate dedicated GPU | Serverless Modal GPUs (no Docker daemon) | Linux hosts with Docker + `runsc` runtime | Linux KVM hosts (`/dev/kvm`) requiring hardware microVM isolation |
+| Underlying runner | Out-of-process `grader_driver.py` | `agent_sandbox.verifier.SeparateVerifier` | `modal.Sandbox.create` + `_MODAL_BOOTSTRAP_SCRIPT` | Docker CLI (`docker run --runtime=runsc ...`) + `grader_driver.py` | Pure-Python microVM config JSON + injected `vm_runner` (live vsock pending) |
+| Isolation boundary | **None** (anti-spoof + timeout hygiene only) | Host-kernel container isolation | Modal Sandbox isolation + `block_network=True` | User-space kernel interception (`runsc`) + `--network=none` + `--read-only` + `--cap-drop=ALL` | Hardware virtualization (KVM microVM) + `"network-interfaces": []` + read-only rootfs |
+| Startup / overhead | Lowest (ms, host Python) | Low–medium (container start) | Medium (remote serverless sandbox) | Medium (container + `runsc` Sentry) | Higher (microVM boot; fast once image cached) |
+| Payload delivery | Temp files + scrubbed env (`GRADER_*`) | Temp dir copy (`symlinks=False`) + `check_no_special_files` | **stdin JSON payload** (`sb.stdin.write(...)`) | Read-only binds (`/workspace`, `/tests`, `/grader`), no writable host report mount | Deterministic microVM config JSON + vsock IPC spec (`guest_cid=3`, port `5252`) |
+| Binary file preservation | Direct filesystem access | `shutil.copytree` | Base64-encoded `workspace_binary_files` / `tests_binary_files` | Direct read-only bind mounts | Host-managed workspace/rootfs paths (live guest transport TBD) |
+| Symlink / special-file guards | Delegates workspace/tests paths to `grader_driver.py` | `check_no_special_files(resolved_tests)` + `symlinks=False` | `check_no_special_files` + `validate_safe_file_key` + `target.is_relative_to(root_resolved)` on host AND `_safe_target()` inside sandbox | `check_no_special_files` on workspace & tests + non-empty/no-ctrl/no-dash validation | `check_no_special_files` on workspace & tests + `FirecrackerConfig` validation |
+| Resource limits | POSIX `preexec_fn`: `RLIMIT_CPU = max(timeout_sec + 2, 5)`, `RLIMIT_AS = 512 MB` (best-effort) | Container runtime limits via `SeparateVerifier` | Sandbox wall timeout `timeout_sec + 20` | `--pids-limit 64 --memory 512m --cpus 1 --tmpfs /tmp:rw,noexec,nosuid,size=64m --user 10001:10001` | `vcpu_count=1`, `mem_size_mib=512`, `timeout_sec` bound |
+| Nonce verification | `secrets.token_hex(16)` + `verify_grader_envelope` | Handled by `SeparateVerifier` | `secrets.token_hex(16)` + `verify_grader_envelope` | `secrets.token_hex(16)` + `verify_grader_stdout` (`ENVELOPE_SENTINEL`) | `secrets.token_hex(16)` + `verify_grader_envelope` |
+| Local verification status | Verified live on macOS CPU | Mocked unit tests only (no Docker daemon run) | Mocked unit tests only (no Modal run) | Unit-tested via `command_runner` only (**live `runsc` NOT run**) | Unit-tested via `vm_runner` only (**live `firecracker`/KVM NOT run**) |
 
 ### Platform & Security Notes
 - **macOS `RLIMIT_AS`:** Darwin commonly rejects `RLIMIT_AS` (`current limit exceeds maximum limit`) for Python's virtual address space. `_make_preexec_limits` uses fork-safe low-level POSIX IO (`os.open`/`os.write`/`os.close`) to record warnings to `rlimit_warnings.log`, which the parent exposes on `last_limit_warnings` and logs via `logger.warning(...)` instead of failing silently.
@@ -186,7 +188,7 @@ Pure-Python **offline/post-hoc reward helper** clipped to `[0.0, 1.0]`:
 $$R = \text{clip}\!\left(R_{\text{verify}} - c_{\text{KL}} \cdot \max(\text{KL}, 0.0) + c_{\text{ent}} \cdot H,\; 0.0,\; 1.0\right)$$
 Positive `kl_coef` penalizes drift from the reference policy (negative KL estimates clamp to `0.0`); positive `entropy_coef` adds an exploration bonus proportional to policy entropy.
 
-**Important:** `kl_coef` and `entropy_coef` are **not yet wired into `TRL GRPOConfig`/`GRPOTrainer`** (`trl>=1.3.0` has not been imported or verified on GPU here). `run_training()` fails closed with `NotImplementedError` whenever either coefficient is `> 0.0`.
+**Important:** `kl_coef` and `entropy_coef` are **not yet wired into `TRL GRPOConfig`/`GRPOTrainer`** (`trl>=1.3.0` has not been imported or verified on GPU here). `run_training()` fails closed with `NotImplementedError` whenever either coefficient is `!= 0.0`.
 
 ### Anti-Cheat Invariants
 - Invalid JSON, prose, markdown fences, or outer `<think>` blocks score `0.0` before any temp directory or subprocess is created.
@@ -242,8 +244,8 @@ Verified baselines (`seed=42`):
 
 ## 8. Failure Modes & Known Gaps
 
-1. **Pending GPU ablations:** Neither Runcrate nor Modal live GPU training has been executed yet (`torch`, `trl`, and `pyarrow` are not installed in the local CPU environment). All GPU `GRPOTrainer` metrics (`Base`, `Smoke`, `Sparse`, `Shaped`) remain **Pending** in [analysis/reward_hack_study.md](../analysis/reward_hack_study.md).
-2. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor` or `ModalSandboxExecutor`.
+1. **Pending live GPU / sandbox runtime verification:** Neither live `runsc` (gVisor), `firecracker` (`/dev/kvm`), Docker daemon, Modal, nor GPU `GRPOTrainer` training has been executed locally (`torch`, `trl`, and `pyarrow` are not installed in this CPU environment). `gVisorExecutor` and `FirecrackerExecutor` are verified via CPU dependency-injected runners only, and `FirecrackerExecutor` guest-vsock transport remains unimplemented. All GPU `GRPOTrainer` metrics (`Base`, `Smoke`, `Sparse`, `Shaped`) remain **Pending** in [analysis/reward_hack_study.md](../analysis/reward_hack_study.md).
+2. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor`, `ModalSandboxExecutor`, `gVisorExecutor`, or a live microVM backend.
 3. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
 4. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
 5. **Synthetic benchmark scale:** While scaled to 76 tasks (53 train / 16 eval / 7 benchmark across 7 categories), the corpus remains compact and programmatic; multi-file real-world repository tasks require future expansion.

@@ -83,9 +83,11 @@ jobs:
       - run: uv sync --locked
       - run: uv run rlvr export
       - run: |
+          eval_tmp=""
+          bench_tmp=""
+          trap 'rm -f ${eval_tmp:+"$eval_tmp"} ${bench_tmp:+"$bench_tmp"}' EXIT
           eval_tmp="$(mktemp)"
           bench_tmp="$(mktemp)"
-          trap 'rm -f "$eval_tmp" "$bench_tmp"' EXIT
           uv run rlvr eval --eval-file data/eval.jsonl --mode gold > "$eval_tmp"
           uv run rlvr eval --eval-file data/benchmark.jsonl --mode gold > "$bench_tmp"
           EVAL_TMP="$eval_tmp" BENCH_TMP="$bench_tmp" uv run python -c '
