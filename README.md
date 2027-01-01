@@ -1,12 +1,12 @@
 # rlvr-grpo-lab
 
-RLVR/GRPO coding-repair lab built on hardened [`tiny-agent-sandbox`](https://github.com/amudgal47/tiny-agent-sandbox) (**`v0.2.1`**, commit `ff8476e`), combining a strict Pydantic v2 JSON completion contract, nonce-authenticated out-of-process reward verification, and pluggable CPU/Docker/Modal executors.
+RLVR/GRPO coding-repair lab built on hardened [`tiny-agent-sandbox`](https://github.com/amudgal47/tiny-agent-sandbox) (**`v0.2.1`**), combining a strict Pydantic v2 JSON completion contract, nonce-authenticated out-of-process reward verification, and pluggable CPU/Docker/Modal executors.
 
 Companion repositories in the same security & RL evaluation stack:
-- [`tiny-agent-sandbox`](https://github.com/amudgal47/tiny-agent-sandbox) (`v0.2.1`, `ff8476e`) — Hardened coding-agent sandbox, task corpus, exact patcher, and out-of-process `grader_driver.py` verifier.
+- [`tiny-agent-sandbox`](https://github.com/amudgal47/tiny-agent-sandbox) (`v0.2.1`) — Hardened coding-agent sandbox, task corpus, exact patcher, and out-of-process `grader_driver.py` verifier.
 - [`agent-redteam-suite`](https://github.com/amudgal47/agent-redteam-suite) — Offline adversarial evaluation suite, taint-aware DAG trajectory auditor, and baseline-vs-hardened ablation runner.
 
-> **Honesty / Status Note:** All CPU verification, schema validation, dataset export, gold-eval, and `basket-repair` reward-hack reproduction results below are **verified locally** at `HEAD` (`de08dd3`, tag `v0.1.1`) against `tiny-agent-sandbox` `v0.2.1` (`ff8476e`). **No GPU RL training run has been executed yet** — Runcrate/Modal GRPO ablation metrics are explicitly marked **Pending**.
+> **Honesty / Status Note:** All CPU verification, schema validation, dataset export, gold-eval, and `basket-repair` reward-hack reproduction results below are **verified locally** at tag `v0.1.1` against `tiny-agent-sandbox` `v0.2.1`. **No GPU RL training run has been executed yet** — Runcrate/Modal GRPO ablation metrics are explicitly marked **Pending**.
 
 ## Highlights
 
@@ -75,7 +75,7 @@ Entrypoint: `rlvr = "rlvr_lab.cli:app"` (`src/rlvr_lab/cli.py`).
 
 ## Remote GPU Setup
 
-Local `pyproject.toml` uses an editable path (`../tiny-agent-sandbox`) for fast macOS development. For remote GPU or CI environments, pin `tiny-agent-sandbox` to Git tag **`v0.2.1`** (`ff8476e`):
+Local `pyproject.toml` uses an editable path (`../tiny-agent-sandbox`) for fast macOS development. For remote GPU or CI environments, pin `tiny-agent-sandbox` to Git tag **`v0.2.1`**:
 
 ```toml
 [tool.uv.sources]
@@ -106,11 +106,9 @@ modal run src/rlvr_lab/train/modal_app.py --reward sparse --smoke-test
 
 Supported entrypoint args for `modal_app.py`: `--reward`, `--smoke-test` (defaults `True`), `--max-steps`, `--gpu` (default `L4`), `--train-file` (default `/data/train.jsonl`), `--output-dir` (default `/outputs/modal-grpo`).
 
-> **Pre-launch note:** In `src/rlvr_lab/train/modal_app.py`, `TINY_AGENT_SANDBOX_PIP_SPEC` currently contains the placeholder `<org>` (`@v0.2.1`). Replace `<org>` with `amudgal47` before executing `modal run` against a remote cluster.
-
 ## Verified CPU Metrics & Reward-Hack Study
 
-Re-verified locally against `HEAD` (`de08dd3`) and `tiny-agent-sandbox` `v0.2.1` (`ff8476e`):
+Re-verified locally against `v0.1.1` and `tiny-agent-sandbox` `v0.2.1`:
 
 - **Lint:** `uv run ruff check src/ tests/` → `All checks passed!` (0 errors)
 - **Unit tests:** `uv run pytest tests/ -v` → `76 passed`

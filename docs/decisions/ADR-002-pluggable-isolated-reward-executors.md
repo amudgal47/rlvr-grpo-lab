@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-26
-- **Context Commit:** `de08dd3` (`v0.1.1`)
+- **Context Tag:** `v0.1.1`
 - **Primary Source:** `src/rlvr_lab/rewards/executor.py`
 
 ## Context
@@ -22,7 +22,7 @@ Define a minimal `VerifierExecutor` protocol (`name`, `verify(...) -> VerifierRe
 2. **`DockerSandboxExecutor` (`docker`):** Wraps `agent_sandbox.verifier.SeparateVerifier` using `_sanitize_task_id()`, `check_no_special_files(resolved_tests)`, and `shutil.copytree(..., symlinks=False)`.
 3. **`ModalSandboxExecutor` (`modal`):** Runs `grader_driver.py` inside `modal.Sandbox.create(..., block_network=True)`, passing text and base64-encoded binary files plus `grader_driver_source` via **stdin JSON payload** (no CLI arg length overflow or host mount assumptions). Host snapshotting and the remote `_MODAL_BOOTSTRAP_SCRIPT` both reject path traversal and escapes.
 
-All backends rely on `tiny-agent-sandbox` (`v0.2.1`, `ff8476e`), where `grader_driver.py` passes structured `unittest.TestResult` counts over an anonymous `os.pipe()` fd instead of `sys.argv[2]`.
+All backends rely on `tiny-agent-sandbox` (`v0.2.1`), where `grader_driver.py` passes structured `unittest.TestResult` counts over an anonymous `os.pipe()` fd instead of `sys.argv[2]`.
 
 ## Consequences
 

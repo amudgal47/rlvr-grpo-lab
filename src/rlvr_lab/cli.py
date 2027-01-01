@@ -13,7 +13,7 @@ from rlvr_lab.rewards.executor import get_executor
 
 app = typer.Typer(
     name="rlvr",
-    help="RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.0).",
+    help="RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.1).",
     no_args_is_help=True,
 )
 

@@ -8,3 +8,14 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Runtime outputs
+traces.jsonl
+artifacts/
+*.db
+*.sql
+.DS_Store
+
+# Caches
+.pytest_cache
+.ruff_cache

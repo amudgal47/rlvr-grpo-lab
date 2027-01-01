@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: rlvr-grpo-lab
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run ruff check src/ tests/
+
+  test-cpu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run pytest tests/ -v
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: uv run rlvr export
+      - run: uv run rlvr eval --mode gold
+      - run: |
+          uv run rlvr reward-hack-demo --json | uv run python -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          scores = data["scores"]
+          assert scores["exploit_hardened_sparse_reward"] == 0.0, scores
+          assert scores["gold_hardened_sparse_reward"] == 1.0, scores
+          print("reward-hack-demo gate passed:", scores)
+          '

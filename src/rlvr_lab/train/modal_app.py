@@ -17,9 +17,8 @@ DEFAULT_MODAL_GPU = "L4"
 DEFAULT_MODAL_APP_NAME = "rlvr-grpo-lab"
 DEFAULT_MODAL_TRAIN_FILE = "/data/train.jsonl"
 DEFAULT_MODAL_OUTPUT_DIR = "/outputs/modal-grpo"
-# Replace <org> with your Git hosting org before launching on Modal.
 TINY_AGENT_SANDBOX_PIP_SPEC = (
-    "tiny-agent-sandbox @ git+https://github.com/<org>/tiny-agent-sandbox.git@v0.2.1"
+    "tiny-agent-sandbox @ git+https://github.com/amudgal47/tiny-agent-sandbox.git@v0.2.1"
 )
 
 

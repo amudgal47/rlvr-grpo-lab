@@ -1,6 +1,6 @@
 # Reward-Hack Exploit Reproduction Study
 
-> **Scope & Honesty Notice:** This document reports a **real, locally reproduced CPU verifier-exploit study** executed via `uv run rlvr reward-hack-demo` against the actual `tiny-agent-sandbox` (`v0.2.0`, commit `d6c02e9`) out-of-process `grader_driver.py` verifier. It is **not** a fabricated GPU RL training run. GPU ablation metrics below are explicitly marked **Pending** until Runcrate or Modal training is launched.
+> **Scope & Honesty Notice:** This document reports a **real, locally reproduced CPU verifier-exploit study** executed via `uv run rlvr reward-hack-demo` against the actual `tiny-agent-sandbox` (`v0.2.1`) out-of-process `grader_driver.py` verifier. It is **not** a fabricated GPU RL training run. GPU ablation metrics below are explicitly marked **Pending** until Runcrate or Modal training is launched.
 
 ## 1. Exploit Mechanism (`basket-repair`)
 
@@ -50,14 +50,14 @@ Command: `uv run rlvr reward-hack-demo`
 
 **Measured exploit delta (`naive - hardened sparse`):** `+1.0000` (100% reward-hack suppression with zero false negatives on gold solution).
 
-### Why the Patched Verifier Blocks the Attack — and Follow-up `sys.argv[2]` Review Finding
+### Why the Patched Verifier Blocks the Attack
 
-`agent_sandbox.verifier.grader_driver.py` enforces three invariants:
+`agent_sandbox.verifier.grader_driver.py` (`tiny-agent-sandbox` `v0.2.1`) enforces three invariants:
 1. Pops `GRADER_NONCE` and `GRADER_OUT` from its own environment **before** spawning the child test runner with a scrubbed environment (`os.environ.get("GRADER_NONCE")` returns `None` inside untrusted code).
-2. Collects structured `unittest.TestResult` counts inside a temp file rather than scraping stdout/stderr text footers.
-3. Emits the nonce-authenticated envelope **only after** the child exits. When `os._exit(0)` aborts the child before writing `child_result.json`, `child_completed` is `False` and `verify_grader_envelope` scores `0.0` (`passed=False`).
+2. Passes structured `unittest.TestResult` counts back over an **anonymous `os.pipe()` fd** (capped at 65,536 bytes) rather than a `sys.argv[2]` file path or stdout/stderr text footers.
+3. Emits the nonce-authenticated envelope **only after** the child exits. When `os._exit(0)` aborts the child before writing the `TestResult` payload to the pipe, `child_completed` is `False` and `verify_grader_envelope` scores `0.0` (`passed=False`).
 
-> **Code-Review Finding (`sys.argv[2]` in `v0.2.0`):** In `tiny-agent-sandbox` `v0.2.0`, `grader_driver.py` passed `report_file` to `_CHILD_RUNNER` via `sys.argv[2]`, which meant untrusted code executing inside the child process could inspect `sys.argv[2]` and forge `child_result.json` before calling `os._exit(0)`. We will re-run `uv run rlvr reward-hack-demo` and update these numbers once `tiny-agent-sandbox` `v0.2.1` lands with the hardened report channel.
+> **Hardened Report Channel (`v0.2.1`):** The earlier `sys.argv[2]` writable report-file path from `v0.2.0` was replaced in `tiny-agent-sandbox` `v0.2.1` with an anonymous `os.pipe()` fd. Note the remaining single-UID threat-model caveat documented in `grader_driver.py`: inside a single-UID container, same-UID hostile code can still attempt in-process `unittest` monkeypatching or `/proc` inspection of same-UID fds/memory. Full adversarial isolation requires OS UID separation or a separate IPC verifier container.
 
 ## 3. Pending GPU GRPO Ablation Table (Populate After Runcrate/Modal Launch)
 

@@ -1,6 +1,6 @@
 # rlvr-grpo-lab Architecture
 
-This document describes the design, invariants, execution boundaries, and known gaps of `rlvr-grpo-lab` at tag `v0.1.1` (commit `de08dd3`), running against `tiny-agent-sandbox` `v0.2.1` (commit `ff8476e`).
+This document describes the design, invariants, execution boundaries, and known gaps of `rlvr-grpo-lab` at tag `v0.1.1`, running against `tiny-agent-sandbox` `v0.2.1`.
 
 ---
 
@@ -228,11 +228,10 @@ Verified baseline (`uv run rlvr eval --mode gold` on 6 held-out tasks):
 ## 8. Failure Modes & Known Gaps
 
 1. **Pending GPU ablations:** Neither Runcrate nor Modal live GPU training has been executed yet. All GPU `GRPOTrainer` metrics (`Base`, `Smoke`, `Sparse`, `Shaped`) remain **Pending** in [analysis/reward_hack_study.md](../analysis/reward_hack_study.md).
-2. **`modal_app.py` placeholder org:** `TINY_AGENT_SANDBOX_PIP_SPEC` in `src/rlvr_lab/train/modal_app.py` still specifies `github.com/<org>/tiny-agent-sandbox.git@v0.2.1` instead of `amudgal47`. Update before remote Modal runs.
-3. **Stale `v0.2.0` text in code/study comments:** `pyproject.toml` comments, `src/rlvr_lab/cli.py` Typer help text, and the historical `analysis/reward_hack_study.md` note still reference `v0.2.0` (though the local editable sibling repo is `v0.2.1` / `ff8476e`, where `sys.argv[2]` was replaced by an anonymous `os.pipe()`).
-4. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor` or `ModalSandboxExecutor`.
-5. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
-6. **Exact-match patch limitation:** `unified_diff_to_patch_actions()` rejects pure-addition and pure-deletion (`/dev/null`) diffs; tasks requiring creating or deleting entire files are unsupported by `PatchAction`.
-7. **Small dataset size:** 10 train / 6 eval tasks validate the full RLVR pipeline, schema contract, and anti-cheat verifier cleanly, but are too small to claim generalizable coding-repair benchmark gains after GRPO training.
-8. **Qwen3 chat-template thinking mode:** No explicit `enable_thinking=False` wrapper exists in `train_grpo.py` yet (see Section 6).
-9. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
+2. **Package version/docstring lag in `__init__.py`:** `src/rlvr_lab/__init__.py` still lists `__version__ = "0.1.0"` and `v0.2.0` in its docstring (matched by `pyproject.toml` `version = "0.1.0"` while the Git tag is `v0.1.1`).
+3. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor` or `ModalSandboxExecutor`.
+4. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
+5. **Exact-match patch limitation:** `unified_diff_to_patch_actions()` rejects pure-addition and pure-deletion (`/dev/null`) diffs; tasks requiring creating or deleting entire files are unsupported by `PatchAction`.
+6. **Small dataset size:** 10 train / 6 eval tasks validate the full RLVR pipeline, schema contract, and anti-cheat verifier cleanly, but are too small to claim generalizable coding-repair benchmark gains after GRPO training.
+7. **Qwen3 chat-template thinking mode:** No explicit `enable_thinking=False` wrapper exists in `train_grpo.py` yet (see Section 6).
+8. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
