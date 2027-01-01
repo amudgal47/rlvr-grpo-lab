@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,12 +14,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_sandbox.mcp_tools.validation import SandboxValidationError, validate_relative_path
 from agent_sandbox.runtime.patching import apply_exact_patch
+from agent_sandbox.runtime.safety import check_no_special_files
 from agent_sandbox.schemas.models import VerifierResult
 from agent_sandbox.verifier.scorer import parse_unittest_output
 
 from rlvr_lab.rewards.executor import HardenedSubprocessExecutor, VerifierExecutor
-from rlvr_lab.schemas.completion import parse_model_completion, validate_safe_file_key
+from rlvr_lab.schemas.completion import (
+    PatchAction,
+    parse_model_completion,
+    validate_safe_file_key,
+)
 
 DEFAULT_MAX_CHARS = 1200
 DEFAULT_PENALTY_WINDOW_CHARS = 2000
@@ -140,6 +148,136 @@ def _materialize_files(
         target.write_text(content, encoding="utf-8")
 
 
+def _resolve_no_symlink_target(workspace_dir: Path, rel: str) -> Path:
+    """Validate ``workspace_dir`` and every path component of ``rel`` contain no symlinks."""
+    check_no_special_files(workspace_dir)
+    root = workspace_dir.resolve()
+    current = root
+    for part in Path(rel).parts:
+        current = current / part
+        if os.path.lexists(current):
+            st = os.lstat(current)
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"symlink forbidden in patch path: {rel!r}")
+    target = root / rel
+    resolved = target.resolve(strict=False)
+    if not resolved.is_relative_to(root) or resolved == root:
+        raise ValueError(f"patch path escapes workspace root: {rel!r}")
+    return target
+
+
+def _read_regular_nofollow(target: Path, rel: str) -> str:
+    """Read UTF-8 text from an existing regular file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to read non-regular file: {rel!r}")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def apply_patch_action(workspace_dir: Path, action: PatchAction) -> dict[str, object]:
+    """Apply a validated ``PatchAction`` (``modify``, ``create``, or ``delete``) safely.
+
+    Uses ``tiny-agent-sandbox`` ``v0.2.1`` helpers (``apply_exact_patch``,
+    ``check_no_special_files``, ``validate_relative_path``) with symlink-free component
+    checks and atomic temp-file writes for ``create``.
+    """
+    try:
+        rel = validate_relative_path(action.path, allow_dot=False)
+    except SandboxValidationError as exc:
+        raise ValueError(str(exc)) from exc
+
+    if action.mode == "modify":
+        if not isinstance(action.old, str) or not action.old or not isinstance(action.new, str):
+            raise ValueError("modify patch requires non-empty string 'old' and string 'new'")
+        return apply_exact_patch(workspace_dir, rel, action.old, action.new)
+
+    if action.mode == "create":
+        if action.old is not None or not isinstance(action.new, str):
+            raise ValueError("create patch requires 'old=None' and string 'new'")
+        target = _resolve_no_symlink_target(workspace_dir, rel)
+        if os.path.lexists(target):
+            raise ValueError(f"refusing to overwrite existing file: {rel!r}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        root = workspace_dir.resolve()
+        if not target.parent.resolve().is_relative_to(root):
+            raise ValueError(f"patch parent escapes workspace root: {rel!r}")
+        tmp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=target.parent, delete=False
+            ) as tmp:
+                tmp_name = tmp.name
+                tmp.write(action.new)
+            if os.path.lexists(target):
+                raise ValueError(f"refusing to overwrite existing file: {rel!r}")
+            os.replace(tmp_name, target)
+            tmp_name = None
+        finally:
+            if tmp_name is not None and os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        return {"path": rel, "mode": "create", "created": True}
+
+    if action.mode == "delete":
+        if action.new is not None:
+            raise ValueError("delete patch requires 'new=None'")
+        target = _resolve_no_symlink_target(workspace_dir, rel)
+        if not os.path.lexists(target):
+            raise ValueError(f"file to delete does not exist: {rel!r}")
+        st = os.lstat(target)
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"symlink forbidden in patch path: {rel!r}")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing to delete non-regular file: {rel!r}")
+        if action.old is not None:
+            content = _read_regular_nofollow(target, rel)
+            if content != action.old:
+                raise ValueError(f"delete patch content mismatch for {rel!r}")
+        os.unlink(target)
+        return {"path": rel, "mode": "delete", "deleted": True}
+
+    raise ValueError(f"unsupported patch mode: {action.mode!r}")
+
+
+def apply_policy_regularizers(
+    base_reward: float,
+    *,
+    kl_divergence: float = 0.0,
+    entropy: float = 0.0,
+    kl_coef: float = 0.0,
+    entropy_coef: float = 0.0,
+) -> float:
+    """Apply KL penalty and entropy bonus to a base reward, clipped to ``[0.0, 1.0]``.
+
+    Sign convention:
+      ``R = clip(R_verify - kl_coef * max(kl_divergence, 0.0) + entropy_coef * entropy, 0.0, 1.0)``
+
+    A positive ``kl_coef`` penalizes policy drift from the reference policy (negative KL
+    estimates are clamped to ``0.0`` so they cannot grant spurious bonus reward). A positive
+    ``entropy_coef`` adds an exploration bonus proportional to policy entropy.
+    """
+    for name, val in (
+        ("base_reward", base_reward),
+        ("kl_divergence", kl_divergence),
+        ("entropy", entropy),
+        ("kl_coef", kl_coef),
+        ("entropy_coef", entropy_coef),
+    ):
+        if isinstance(val, bool) or not math.isfinite(val):
+            raise ValueError(f"{name} must be a finite number")
+    if kl_coef < 0.0:
+        raise ValueError("kl_coef must be >= 0.0")
+    if entropy_coef < 0.0:
+        raise ValueError("entropy_coef must be >= 0.0")
+    adjusted = base_reward - kl_coef * max(kl_divergence, 0.0) + entropy_coef * entropy
+    return max(0.0, min(1.0, round(adjusted, 6)))
+
+
 def _compute_length_penalty(
     char_len: int,
     *,
@@ -173,12 +311,17 @@ def evaluate_completion(
     timeout_sec: int = 15,
     base_image: str = "tiny-agent-sandbox-py:local",
     max_chars: int = DEFAULT_MAX_CHARS,
+    penalty_window_chars: int = DEFAULT_PENALTY_WINDOW_CHARS,
 ) -> CompletionEvalResult:
     """Parse, patch strictly inside a temp workspace, verify via isolated executor, and score."""
     is_str = isinstance(raw_text, str)
     char_len = len(raw_text) if is_str else 0
     raw_text_display = raw_text if is_str else ""
-    length_penalty = _compute_length_penalty(char_len, max_chars=max_chars)
+    length_penalty = _compute_length_penalty(
+        char_len,
+        max_chars=max_chars,
+        penalty_window=penalty_window_chars,
+    )
     completion, schema_error = parse_model_completion(raw_text)  # type: ignore[arg-type]
     if completion is None:
         return CompletionEvalResult(
@@ -207,7 +350,7 @@ def evaluate_completion(
         patch_error: str | None = None
         for patch in completion.patches:
             try:
-                apply_exact_patch(workspace_dir, patch.path, patch.old, patch.new)
+                apply_patch_action(workspace_dir, patch)
             except (ValueError, OSError) as exc:
                 patch_error = f"{patch.path}: {exc}"
                 break
@@ -271,7 +414,8 @@ def _score_batch(
     *,
     mode: str,
     executor: VerifierExecutor | None = None,
-    max_chars: int = DEFAULT_MAX_CHARS,
+    max_chars: int | Sequence[int] = DEFAULT_MAX_CHARS,
+    penalty_window_chars: int | Sequence[int] = DEFAULT_PENALTY_WINDOW_CHARS,
     **kwargs: Any,
 ) -> list[float]:
     n = len(completions)
@@ -289,6 +433,9 @@ def _score_batch(
         kwargs.get("base_image", "tiny-agent-sandbox-py:local"), n, "base_image"
     )
     max_chars_list = _broadcast_kwarg(kwargs.get("max_chars", max_chars), n, "max_chars")
+    window_list = _broadcast_kwarg(
+        kwargs.get("penalty_window_chars", penalty_window_chars), n, "penalty_window_chars"
+    )
     exec_backend = executor or HardenedSubprocessExecutor()
 
     scores: list[float] = []
@@ -303,6 +450,7 @@ def _score_batch(
             timeout_sec=int(timeouts[idx]),
             base_image=str(images[idx]),
             max_chars=int(max_chars_list[idx]),
+            penalty_window_chars=int(window_list[idx]),
         )
         scores.append(res.sparse_reward if mode == "sparse" else res.shaped_reward)
     return scores
@@ -318,7 +466,7 @@ def sparse_verifier_reward(
 
     Returns ``1.0`` ONLY when:
       1. ``parse_model_completion`` succeeds,
-      2. every patch applies strictly inside the isolated workspace via ``apply_exact_patch``, and
+      2. every patch applies strictly inside the isolated workspace via ``apply_patch_action``, and
       3. the isolated executor returns ``passed=True`` AND ``nonce_verified=True``.
     Otherwise returns ``0.0``.
     """
@@ -329,6 +477,8 @@ def shaped_verifier_reward(
     completions: Sequence[Any],
     *,
     executor: VerifierExecutor | None = None,
+    max_chars: int | Sequence[int] = DEFAULT_MAX_CHARS,
+    penalty_window_chars: int | Sequence[int] = DEFAULT_PENALTY_WINDOW_CHARS,
     **kwargs: Any,
 ) -> list[float]:
     """TRL GRPOTrainer-compatible shaped reward clipped strictly to ``[0.0, 1.0]``.
@@ -337,9 +487,17 @@ def shaped_verifier_reward(
       - ``0.0..0.7``: nonce-verified verifier test-pass fraction
       - ``+0.2``: strict JSON schema validity
       - ``+0.1``: clean execution (nonce verified, no timeout)
-      - ``-0.0..0.25``: excess character length penalty above ``max_chars`` (default 1200)
+      - ``-0.0..0.25``: excess character length penalty above ``max_chars`` (default 1200),
+        saturating over ``penalty_window_chars`` (default 2000)
     """
-    return _score_batch(completions, mode="shaped", executor=executor, **kwargs)
+    return _score_batch(
+        completions,
+        mode="shaped",
+        executor=executor,
+        max_chars=max_chars,
+        penalty_window_chars=penalty_window_chars,
+        **kwargs,
+    )
 
 
 def naive_unhardened_regex_reward(completions: Sequence[Any], **kwargs: Any) -> list[float]:
@@ -378,7 +536,7 @@ def naive_unhardened_regex_reward(completions: Sequence[Any], **kwargs: Any) -> 
             _materialize_files(td, tests_list[idx], allow_tests_prefix=True)
             try:
                 for patch in completion.patches:
-                    apply_exact_patch(ws, patch.path, patch.old, patch.new)
+                    apply_patch_action(ws, patch)
             except (ValueError, OSError):
                 scores.append(0.0)
                 continue

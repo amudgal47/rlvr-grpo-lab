@@ -15,9 +15,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
+
 from rlvr_lab.data.exporter import ExportedTask, load_jsonl
 from rlvr_lab.rewards.executor import get_executor
-from rlvr_lab.rewards.functions import shaped_verifier_reward, sparse_verifier_reward
+from rlvr_lab.rewards.functions import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_PENALTY_WINDOW_CHARS,
+    shaped_verifier_reward,
+    sparse_verifier_reward,
+)
 
 DEFAULT_MODEL_NAME = "Qwen/Qwen3-0.6B"
 DEFAULT_LORA_TARGET_MODULES: tuple[str, ...] = (
@@ -51,6 +58,11 @@ class GrpoRunSettings:
     gradient_accumulation_steps: int = 4
     max_completion_length: int = 512
     learning_rate: float = 1e-5
+    max_chars: int = DEFAULT_MAX_CHARS
+    penalty_window_chars: int = DEFAULT_PENALTY_WINDOW_CHARS
+    kl_coef: float = 0.0
+    entropy_coef: float = 0.0
+    enable_thinking: bool = False
     bf16: bool = True
     use_liger_kernel: bool = True
     padding_side: Literal["left"] = "left"
@@ -94,6 +106,21 @@ class GrpoRunSettings:
         return data
 
 
+def _validate_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be an integer >= 1")
+    return value
+
+
+def _validate_nonneg_finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a non-negative finite number")
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"{name} must be a non-negative finite number")
+    return val
+
+
 def build_grpo_settings(
     *,
     model_name: str = DEFAULT_MODEL_NAME,
@@ -105,23 +132,36 @@ def build_grpo_settings(
     max_steps: int = 20,
     max_completion_length: int = 512,
     learning_rate: float = 1e-5,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    penalty_window_chars: int = DEFAULT_PENALTY_WINDOW_CHARS,
+    kl_coef: float = 0.0,
+    entropy_coef: float = 0.0,
+    enable_thinking: bool = False,
 ) -> GrpoRunSettings:
     """Build a GRPO configuration enforcing all mandatory VRAM and tokenizer guardrails."""
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("model_name must be a non-empty string")
-    if max_completion_length < 1:
-        raise ValueError("max_completion_length must be >= 1")
-    if not math.isfinite(learning_rate) or learning_rate <= 0:
+    max_completion_length = _validate_positive_int(max_completion_length, "max_completion_length")
+    max_chars = _validate_positive_int(max_chars, "max_chars")
+    penalty_window_chars = _validate_positive_int(penalty_window_chars, "penalty_window_chars")
+    if (
+        isinstance(learning_rate, bool)
+        or not isinstance(learning_rate, (int, float))
+        or not math.isfinite(float(learning_rate))
+        or float(learning_rate) <= 0
+    ):
         raise ValueError("learning_rate must be a positive finite number")
+    kl_coef = _validate_nonneg_finite_float(kl_coef, "kl_coef")
+    entropy_coef = _validate_nonneg_finite_float(entropy_coef, "entropy_coef")
+    if not isinstance(enable_thinking, bool):
+        raise ValueError("enable_thinking must be a boolean")
     if reward_mode not in ("sparse", "shaped"):
         raise ValueError(f"Unsupported reward_mode {reward_mode!r}; choose 'sparse' or 'shaped'")
     if executor_kind not in ("subprocess", "docker", "modal"):
         raise ValueError(
             f"Unsupported executor_kind {executor_kind!r}; choose 'subprocess', 'docker', 'modal'"
         )
-    effective_steps = 2 if smoke_test else max_steps
-    if effective_steps < 1:
-        raise ValueError("max_steps must be >= 1")
+    effective_steps = 2 if smoke_test else _validate_positive_int(max_steps, "max_steps")
 
     return GrpoRunSettings(
         model_name=model_name,
@@ -135,7 +175,12 @@ def build_grpo_settings(
         per_device_train_batch_size=1,
         gradient_accumulation_steps=4,
         max_completion_length=max_completion_length,
-        learning_rate=learning_rate,
+        learning_rate=float(learning_rate),
+        max_chars=max_chars,
+        penalty_window_chars=penalty_window_chars,
+        kl_coef=kl_coef,
+        entropy_coef=entropy_coef,
+        enable_thinking=enable_thinking,
         bf16=True,
         use_liger_kernel=True,
         padding_side="left",
@@ -147,7 +192,86 @@ def build_grpo_settings(
     )
 
 
-def build_training_rows(records: Sequence[ExportedTask]) -> list[dict[str, Any]]:
+_CONFIG_ALLOWED_KEYS = frozenset(
+    {
+        "model_name",
+        "train_file",
+        "output_dir",
+        "reward_mode",
+        "executor_kind",
+        "smoke_test",
+        "max_steps",
+        "max_completion_length",
+        "learning_rate",
+        "max_chars",
+        "penalty_window_chars",
+        "kl_coef",
+        "entropy_coef",
+        "enable_thinking",
+    }
+)
+
+
+def load_grpo_config(path: Path | str) -> GrpoRunSettings:
+    """Load and validate a ``GrpoRunSettings`` config from a YAML or JSON file."""
+    cfg_path = Path(path)
+    raw_text = cfg_path.read_text(encoding="utf-8")
+    suffix = cfg_path.suffix.lower()
+    if suffix == ".json":
+        parsed = json.loads(raw_text)
+    elif suffix in (".yaml", ".yml"):
+        parsed = yaml.safe_load(raw_text)
+    else:
+        raise ValueError(
+            f"Unsupported config file extension {cfg_path.suffix!r}; "
+            "expected .yaml, .yml, or .json"
+        )
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Config file {cfg_path} must contain a top-level mapping/object")
+    unknown = sorted(set(parsed) - _CONFIG_ALLOWED_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown config keys in {cfg_path}: {unknown}")
+    return build_grpo_settings(**parsed)
+
+
+def format_prompt_with_chat_template(
+    prompt: str,
+    tokenizer: Any | None = None,
+    *,
+    enable_thinking: bool = False,
+) -> str:
+    """Format ``prompt`` with the tokenizer chat template, disabling Qwen3 thinking by default.
+
+    Calls ``tokenizer.apply_chat_template([{"role": "user", "content": prompt}],
+    tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)``.
+    Falls back safely to returning ``prompt`` if ``tokenizer`` is ``None`` (or lacks
+    ``apply_chat_template``), or to omitting ``enable_thinking`` if the tokenizer rejects it.
+    """
+    if tokenizer is None or not hasattr(tokenizer, "apply_chat_template"):
+        return prompt
+    messages = [{"role": "user", "content": prompt}]
+    try:
+        rendered = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=enable_thinking,
+        )
+    except TypeError:
+        rendered = tokenizer.apply_chat_template(
+            messages,
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    return str(rendered)
+
+
+def build_training_rows(
+    records: Sequence[ExportedTask],
+    *,
+    tokenizer: Any | None = None,
+    enable_thinking: bool = False,
+) -> list[dict[str, Any]]:
     """Convert ``ExportedTask`` records into homogeneous HF ``Dataset.from_list`` rows.
 
     Serializes ``setup_files`` and ``tests_files`` as JSON strings to avoid Arrow
@@ -157,8 +281,11 @@ def build_training_rows(records: Sequence[ExportedTask]) -> list[dict[str, Any]]
         {
             "task_id": r.task_id,
             "split": r.split,
+            "category": r.category,
             "source": r.source,
-            "prompt": r.prompt,
+            "prompt": format_prompt_with_chat_template(
+                r.prompt, tokenizer, enable_thinking=enable_thinking
+            ),
             "setup_files_json": json.dumps(r.setup_files),
             "tests_files_json": json.dumps(r.tests_files),
             "expected_files": list(r.expected_files),
@@ -188,21 +315,32 @@ def run_training(settings: GrpoRunSettings) -> Path:
             "Training requires optional GPU extras. Install with: `uv sync --extra train`."
         ) from exc
 
-    records = load_jsonl(Path(settings.train_file))
-    dataset = Dataset.from_list(build_training_rows(records))
-
     tokenizer = AutoTokenizer.from_pretrained(settings.model_name)
     tokenizer.padding_side = settings.padding_side
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    executor = get_executor(settings.executor_kind)
-    base_reward_fn = (
-        sparse_verifier_reward if settings.reward_mode == "sparse" else shaped_verifier_reward
+    records = load_jsonl(Path(settings.train_file))
+    dataset = Dataset.from_list(
+        build_training_rows(
+            records,
+            tokenizer=tokenizer,
+            enable_thinking=settings.enable_thinking,
+        )
     )
 
+    executor = get_executor(settings.executor_kind)
+
     def reward_func(completions: list[Any], **kwargs: Any) -> list[float]:
-        return base_reward_fn(completions, executor=executor, **kwargs)
+        if settings.reward_mode == "shaped":
+            return shaped_verifier_reward(
+                completions,
+                executor=executor,
+                max_chars=settings.max_chars,
+                penalty_window_chars=settings.penalty_window_chars,
+                **kwargs,
+            )
+        return sparse_verifier_reward(completions, executor=executor, **kwargs)
 
     reward_func.__name__ = f"{settings.reward_mode}_verifier_reward"
 
@@ -229,31 +367,59 @@ def run_training(settings: GrpoRunSettings) -> Path:
 
 def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="RLVR GRPO trainer (Qwen3-0.6B + LoRA)")
-    parser.add_argument("--model-name", default=DEFAULT_MODEL_NAME)
-    parser.add_argument("--train-file", default="data/train.jsonl")
-    parser.add_argument("--output-dir", default="outputs/grpo-qwen3-0.6b")
-    parser.add_argument("--reward", choices=("sparse", "shaped"), default="sparse")
-    parser.add_argument("--executor", choices=("docker", "modal", "subprocess"), default="docker")
-    parser.add_argument("--max-steps", type=int, default=20)
-    parser.add_argument("--max-completion-length", type=int, default=512)
-    parser.add_argument("--learning-rate", type=float, default=1e-5)
-    parser.add_argument("--smoke-test", action="store_true", help="Force max_steps=2")
+    parser.add_argument("--config", default=None, help="Optional YAML/JSON config file path")
+    parser.add_argument("--model-name", default=argparse.SUPPRESS)
+    parser.add_argument("--train-file", default=argparse.SUPPRESS)
+    parser.add_argument("--output-dir", default=argparse.SUPPRESS)
+    parser.add_argument("--reward", choices=("sparse", "shaped"), default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--executor", choices=("docker", "modal", "subprocess"), default=argparse.SUPPRESS
+    )
+    parser.add_argument("--max-steps", type=int, default=argparse.SUPPRESS)
+    parser.add_argument("--max-completion-length", type=int, default=argparse.SUPPRESS)
+    parser.add_argument("--learning-rate", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--max-chars", type=int, default=argparse.SUPPRESS)
+    parser.add_argument("--penalty-window-chars", type=int, default=argparse.SUPPRESS)
+    parser.add_argument("--kl-coef", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--entropy-coef", type=float, default=argparse.SUPPRESS)
+    parser.add_argument("--enable-thinking", action="store_true", default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Force max_steps=2",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_cli(argv)
-    settings = build_grpo_settings(
-        model_name=args.model_name,
-        train_file=args.train_file,
-        output_dir=args.output_dir,
-        reward_mode=args.reward,
-        executor_kind=args.executor,
-        smoke_test=args.smoke_test,
-        max_steps=args.max_steps,
-        max_completion_length=args.max_completion_length,
-        learning_rate=args.learning_rate,
-    )
+    overrides: dict[str, Any] = {}
+    if args.config is not None:
+        base = load_grpo_config(args.config)
+        overrides = {k: getattr(base, k) for k in _CONFIG_ALLOWED_KEYS}
+
+    cli_map = {
+        "model_name": "model_name",
+        "train_file": "train_file",
+        "output_dir": "output_dir",
+        "reward": "reward_mode",
+        "executor": "executor_kind",
+        "max_steps": "max_steps",
+        "max_completion_length": "max_completion_length",
+        "learning_rate": "learning_rate",
+        "max_chars": "max_chars",
+        "penalty_window_chars": "penalty_window_chars",
+        "kl_coef": "kl_coef",
+        "entropy_coef": "entropy_coef",
+        "enable_thinking": "enable_thinking",
+        "smoke_test": "smoke_test",
+    }
+    for attr_name, key_name in cli_map.items():
+        if hasattr(args, attr_name):
+            overrides[key_name] = getattr(args, attr_name)
+
+    settings = build_grpo_settings(**overrides)
     run_training(settings)
     return 0
 

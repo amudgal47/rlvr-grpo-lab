@@ -1,6 +1,6 @@
 # rlvr-grpo-lab Architecture
 
-This document describes the design, invariants, execution boundaries, and known gaps of `rlvr-grpo-lab` at tag `v0.1.1`, running against `tiny-agent-sandbox` `v0.2.1`.
+This document describes the design, invariants, execution boundaries, and known gaps of `rlvr-grpo-lab` (`0.1.1` on `feat/production-roadmap`), running against `tiny-agent-sandbox` `v0.2.1`.
 
 ---
 
@@ -10,14 +10,16 @@ This document describes the design, invariants, execution boundaries, and known 
 flowchart TD
     subgraph Data["1. Offline Dataset Construction"]
         SB["tiny-agent-sandbox tasks (6)"]
-        VAR["Synthetic repair variants (10)"]
-        EXP["exporter.py (disjoint split guard)"]
-        TR["data/train.jsonl (10 rows)"]
-        EV["data/eval.jsonl (6 rows)"]
+        VAR["Seeded synthetic variants (70, 7 categories)"]
+        EXP["exporter.py (stratified 3-way split guard)"]
+        TR["data/train.jsonl (53 rows)"]
+        EV["data/eval.jsonl (16 rows)"]
+        BMK["data/benchmark.jsonl (7 rows)"]
         SB --> EXP
         VAR --> EXP
         EXP --> TR
         EXP --> EV
+        EXP --> BMK
     end
 
     subgraph Train["2. GRPO Training Loop (GPU, pending live run)"]
@@ -34,7 +36,7 @@ flowchart TD
         RAW["Raw completion string / chat message"]
         PAR["parse_model_completion() (ModelCompletion)"]
         MAT["Temp workspace + tests materialization"]
-        PAT["apply_exact_patch()"]
+        PAT["apply_patch_action() (modify/create/delete)"]
         EXEC["VerifierExecutor (subprocess | docker | modal)"]
         DRV["grader_driver.py (nonce + os.pipe in v0.2.1)"]
         ENV["verify_grader_envelope()"]
@@ -46,6 +48,7 @@ flowchart TD
         BM["evaluate_predictions()"]
         MET["pass@1, schema_validity, nonce_verified, mean_chars, zero_std_rate"]
         EV --> BM --> MET
+        BMK --> BM
     end
 
     TRL -->|"completions + setup_files_json + tests_files_json"| RAW
@@ -55,7 +58,7 @@ flowchart TD
 
 Key architectural separation:
 - **Zero trainer-process execution:** Model-generated patches are never imported or executed in the Python process running `GRPOTrainer` or `rlvr eval`.
-- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 76 tests run fast on CPU without CUDA or Docker.
+- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 99 active CPU tests run fast without CUDA or Docker (`pyarrow` round-trip table test skips cleanly when `pyarrow` is absent).
 
 ---
 
@@ -68,8 +71,9 @@ Replaces regex scraping of markdown diffs or unittest stdout/stderr with a close
 ### Models
 - **`PatchAction`** (`ConfigDict(extra="forbid")`):
   - `path: str` (`min_length=1`) — validated via `agent_sandbox.mcp_tools.validation.validate_relative_path(value, allow_dot=False)`.
-  - `old: str` (`min_length=1`) — exact existing snippet matched by `apply_exact_patch`.
-  - `new: str` — replacement snippet (may be empty for deletion of lines inside a file).
+  - `mode: Literal["modify", "create", "delete"] = "modify"` — defaults to `"modify"` for full backward compatibility with legacy `{"path", "old", "new"}` completions.
+  - `old: str | None = None` — required non-empty `str` for `modify`; must be `None` for `create`; optional non-empty `str` (exact content verification before unlink) or `None` for `delete`.
+  - `new: str | None = None` — required `str` for `modify`/`create` (may be empty); must be `None` for `delete`.
 - **`ModelCompletion`** (`ConfigDict(extra="forbid")`):
   - `summary: str` (`min_length=1`, `max_length=500`) — rejects whitespace-only strings and `<think>`/`</think>` tags matching `re.compile(r"</?think\b", re.IGNORECASE)`.
   - `patches: list[PatchAction]` (`min_length=1`, `max_length=5`).
@@ -95,26 +99,29 @@ Source: `src/rlvr_lab/data/exporter.py`
 
 ### Exported Schema (`ExportedTask`)
 Each JSONL row validates with `ConfigDict(extra="forbid")` and stores:
-- `task_id`, `split` (`"train" | "eval"`), `source` (`"tiny-agent-sandbox" | "synthetic-variant"`)
+- `task_id`, `split` (`"train" | "eval" | "benchmark"`), `category` (default `"general"`), `source` (`"tiny-agent-sandbox" | "synthetic-variant"`)
 - `prompt` (instruction + sorted workspace file snapshots + `_OUTPUT_CONTRACT`)
 - `setup_files` (keys validated with `allow_tests_prefix=False`)
 - `tests_files` (keys validated with `allow_tests_prefix=True`)
 - `expected_files`, `gold_completion_json`, `timeout_sec` (default `15`), `base_image` (default `"tiny-agent-sandbox-py:local"`)
 
 ### Unified Diff Conversion (`unified_diff_to_patch_actions`)
-Converts `tiny-agent-sandbox` `solution.patch` files into exact `PatchAction` entries, validating `--- ` / `+++ ` headers and `@@ -a,b +c,d @@` hunk headers, skipping `\ No newline at end of file` markers, and explicitly rejecting pure-addition or pure-deletion (`/dev/null`) diffs unsupported by exact-match patching. Directory reads invoke `agent_sandbox.runtime.safety.check_no_special_files` and skip `__pycache__`.
+Converts `tiny-agent-sandbox` `solution.patch` files into `PatchAction` entries (`modify`, `create`, or `delete`), validating `--- ` / `+++ ` headers and `@@ -a,b +c,d @@` hunk headers, skipping `\ No newline at end of file` markers, mapping `--- /dev/null` to `mode="create"` and `+++ /dev/null` to `mode="delete"`, and rejecting malformed diffs (both `/dev/null`, `-` lines in create, `+` lines in delete). Directory reads invoke `agent_sandbox.runtime.safety.check_no_special_files` and skip `__pycache__`.
 
-### Exact Checked-In Split (`data/train.jsonl` & `data/eval.jsonl`)
+### Exact Checked-In Split (`data/train.jsonl`, `data/eval.jsonl`, `data/benchmark.jsonl`, `seed=42`)
 
 | Split | Count | `tiny-agent-sandbox` Tasks | `synthetic-variant` Tasks |
-| --- | ---: | --- | --- |
-| `train` | 10 | `basket-repair`, `csv-agg-fix`, `sqlite-migration`, `json-config-parser` | `var-clamp-range`, `var-dedupe-preserve-order`, `var-safe-divide`, `var-parse-kv-line`, `var-discount-floor`, `var-chunk-list` |
-| `eval` | 6 | `async-retry-backoff`, `log-redactor` | `var-slugify-text`, `var-moving-average`, `var-merge-defaults`, `var-safe-int-parse` |
+| --- | ---: | ---: | ---: |
+| `train` | 53 | 4 (`basket-repair`, `csv-agg-fix`, `sqlite-migration`, `json-config-parser`) | 49 (7 per category across 7 categories) |
+| `eval` | 16 | 2 (`async-retry-backoff`, `log-redactor`) | 14 (2 per category across 7 categories) |
+| `benchmark` | 7 | 0 | 7 (1 per category across 7 categories) |
+
+Categories: `arithmetic`, `type_safety`, `async`, `serialization`, `algorithms`, `security`, `filesystem`.
 
 `export_dataset()` verifies:
 1. All `eval_sandbox_ids` (`{"async-retry-backoff", "log-redactor"}`) exist in discovered tasks.
-2. Zero `task_id` intersection between `train` and `eval`.
-3. Zero duplicate `task_id` entries within either split.
+2. Zero `task_id` intersection across all three splits (`train`, `eval`, `benchmark`).
+3. Zero duplicate `task_id` entries within any split.
 
 ### Arrow-Safe Training Rows (`build_training_rows` in `train_grpo.py`)
 Hugging Face `datasets.Dataset.from_list` builds an Apache Arrow struct union over nested `dict[str, str]` columns, padding absent keys in each row with `None` (or failing on heterogeneous filenames across tasks such as `basket.py` vs `db.py` vs `math_utils.py`).
@@ -174,9 +181,14 @@ Then:
 ### 5.3 `naive_unhardened_regex_reward` (Exploit Baseline Only)
 Runs `python -B -m unittest discover -s <tests>` directly with `PYTHONPATH=<ws>` and scores `1.0` when `agent_sandbox.verifier.scorer.parse_unittest_output` parses a passing summary footer. **Never use for training.**
 
+### 5.4 `apply_policy_regularizers`
+Pure-Python helper clipped to `[0.0, 1.0]`:
+$$R = \text{clip}\!\left(R_{\text{verify}} - c_{\text{KL}} \cdot \max(\text{KL}, 0.0) + c_{\text{ent}} \cdot H,\; 0.0,\; 1.0\right)$$
+Positive `kl_coef` penalizes drift from the reference policy (negative KL estimates clamp to `0.0`); positive `entropy_coef` adds an exploration bonus proportional to policy entropy.
+
 ### Anti-Cheat Invariants
 - Invalid JSON, prose, markdown fences, or outer `<think>` blocks score `0.0` before any temp directory or subprocess is created.
-- Patch targets are constrained by `validate_relative_path` + `apply_exact_patch` (cannot edit `tests/` or `.git/` or escape workspace).
+- Patch targets are constrained by `validate_relative_path` + `apply_patch_action` (`modify` delegates to `apply_exact_patch`; `create`/`delete` check `check_no_special_files`, symlink-free components, root containment, non-overwrite/regular-file checks, and atomic temp-file writes). Cannot edit `tests/` or `.git/` or escape workspace.
 - A spoofed `sys.stderr.write("Ran 2 tests...\nOK\n"); os._exit(0)` fails `child_completed` (`passed=False`) under `sparse_verifier_reward` (`0.0`) and earns only schema credit (`0.2`) under `shaped_verifier_reward`.
 - Unverified envelopes (`nonce_verified=False`) zero out both `sparse` (`0.0`) and verifier/clean-exec components of `shaped`.
 
@@ -204,8 +216,8 @@ Source: `src/rlvr_lab/train/train_grpo.py`
 | `PYTORCH_CUDA_ALLOC_CONF` | `"expandable_segments:True"` | Backward-compatible CUDA allocator fragmentation control |
 | `smoke_test=True` | `max_steps=2`, `save_strategy="no"`, skips `trainer.save_model` / `tokenizer.save_pretrained` | Fast fail-safe gate without saving throwaway checkpoints |
 
-### Qwen3 `<think>` Template Caveat
-`train_grpo.py` currently passes raw string prompts (`data/train.jsonl`) directly into `GRPOTrainer` without invoking a tokenizer chat template or passing `enable_thinking=False`. If a user switches to chat-formatted prompts with Qwen3's default chat template, the model may emit `<think>...</think>` reasoning blocks, which `parse_model_completion()` strictly rejects with reward `0.0`. Disable thinking in the template (or fine-tune/prompt strictly for raw JSON) before running chat-templated Qwen3 rollouts.
+### Qwen3 `<think>` Template Handling
+`train_grpo.py` provides `format_prompt_with_chat_template(prompt, tokenizer, enable_thinking=False)` and wires it into `build_training_rows()` and `run_training()`. When a tokenizer is supplied, it calls `apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)` with safe fallback if `tokenizer` is `None` or rejects `enable_thinking`. Set `enable_thinking: true` only if changing the completion parser to allow reasoning blocks. YAML/JSON configs load via `load_grpo_config(path)` (`--config PATH`), supporting `max_chars`, `penalty_window_chars`, `kl_coef`, `entropy_coef`, and `enable_thinking`.
 
 ---
 
@@ -220,18 +232,17 @@ Source: `src/rlvr_lab/eval/benchmark.py` (`EvalSummary`)
 - **`zero_std_rate`** (`compute_zero_std_rate`): Fraction of GRPO prompt groups where population standard deviation $\sigma$ satisfies `math.isclose(_std(group), 0.0, abs_tol=1e-12)`. High `zero_std_rate` indicates collapsed or uninformative groups with zero GRPO learning signal. Returns `0.0` when no grouped completions are supplied.
 - **`reward_mean` / `reward_std`**: Mean and population standard deviation of `sparse_reward` across the eval split.
 
-Verified baseline (`uv run rlvr eval --mode gold` on 6 held-out tasks):
-`pass_at_1=1.0`, `schema_validity_rate=1.0`, `nonce_verified_rate=1.0`, `mean_completion_chars=416.33`, `zero_std_rate=0.0`, `reward_mean=1.0`, `reward_std=0.0`.
+Verified baselines (`seed=42`):
+- `data/eval.jsonl` (16 held-out tasks): `pass_at_1=1.0`, `schema_validity_rate=1.0`, `nonce_verified_rate=1.0`, `mean_completion_chars=348.88`, `zero_std_rate=0.0`, `reward_mean=1.0`, `reward_std=0.0`.
+- `data/benchmark.jsonl` (7 held-out tasks): `pass_at_1=1.0`, `schema_validity_rate=1.0`, `nonce_verified_rate=1.0`, `mean_completion_chars=400.71`, `zero_std_rate=0.0`, `reward_mean=1.0`, `reward_std=0.0`.
 
 ---
 
 ## 8. Failure Modes & Known Gaps
 
-1. **Pending GPU ablations:** Neither Runcrate nor Modal live GPU training has been executed yet. All GPU `GRPOTrainer` metrics (`Base`, `Smoke`, `Sparse`, `Shaped`) remain **Pending** in [analysis/reward_hack_study.md](../analysis/reward_hack_study.md).
-2. **Package version/docstring lag in `__init__.py`:** `src/rlvr_lab/__init__.py` still lists `__version__ = "0.1.0"` and `v0.2.0` in its docstring (matched by `pyproject.toml` `version = "0.1.0"` while the Git tag is `v0.1.1`).
-3. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor` or `ModalSandboxExecutor`.
-4. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
-5. **Exact-match patch limitation:** `unified_diff_to_patch_actions()` rejects pure-addition and pure-deletion (`/dev/null`) diffs; tasks requiring creating or deleting entire files are unsupported by `PatchAction`.
-6. **Small dataset size:** 10 train / 6 eval tasks validate the full RLVR pipeline, schema contract, and anti-cheat verifier cleanly, but are too small to claim generalizable coding-repair benchmark gains after GRPO training.
-7. **Qwen3 chat-template thinking mode:** No explicit `enable_thinking=False` wrapper exists in `train_grpo.py` yet (see Section 6).
-8. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
+1. **Pending GPU ablations:** Neither Runcrate nor Modal live GPU training has been executed yet (`torch`, `trl`, and `pyarrow` are not installed in the local CPU environment). All GPU `GRPOTrainer` metrics (`Base`, `Smoke`, `Sparse`, `Shaped`) remain **Pending** in [analysis/reward_hack_study.md](../analysis/reward_hack_study.md).
+2. **No OS sandbox in `HardenedSubprocessExecutor`:** CPU mode protects against spoofing and hangs, not filesystem/network access. Untrusted RL rollouts on remote machines must use `DockerSandboxExecutor` or `ModalSandboxExecutor`.
+3. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
+4. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
+5. **Synthetic benchmark scale:** While scaled to 76 tasks (53 train / 16 eval / 7 benchmark across 7 categories), the corpus remains compact and programmatic; multi-file real-world repository tasks require future expansion.
+6. **`evaluate_predictions()` length-penalty forwarding:** `rlvr eval` honors `--max-chars` and `--penalty-window-chars` directly in `cli.py`; `eval/benchmark.py:evaluate_predictions()` still uses default `max_chars`/`penalty_window_chars` when invoked directly as a Python API.

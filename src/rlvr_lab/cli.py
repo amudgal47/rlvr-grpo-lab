@@ -8,8 +8,14 @@ from pathlib import Path
 import typer
 
 from rlvr_lab.data.exporter import DEFAULT_TASKS_DIR, export_dataset, load_jsonl
-from rlvr_lab.eval.benchmark import evaluate_predictions, run_reward_hack_demo
+from rlvr_lab.eval.benchmark import EvalSummary, evaluate_predictions, run_reward_hack_demo
+from rlvr_lab.eval.benchmark import _std as _eval_std
 from rlvr_lab.rewards.executor import get_executor
+from rlvr_lab.rewards.functions import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_PENALTY_WINDOW_CHARS,
+    evaluate_completion,
+)
 
 app = typer.Typer(
     name="rlvr",
@@ -26,22 +32,28 @@ def cmd_export(
     ),
     out_dir: Path = typer.Option(
         Path("data"),
-        help="Output directory for train.jsonl and eval.jsonl.",
+        help="Output directory for train.jsonl, eval.jsonl, and benchmark.jsonl.",
     ),
     include_variants: bool = typer.Option(
         True,
         help="Include deterministic programmatic coding-repair variants.",
     ),
+    seed: int = typer.Option(
+        42,
+        help="RNG seed for deterministic variant parameterization and stratified splits.",
+    ),
 ) -> None:
-    """Export disjoint train.jsonl and eval.jsonl datasets."""
+    """Export disjoint train.jsonl, eval.jsonl, and benchmark.jsonl datasets."""
     summary = export_dataset(
         tasks_dir=tasks_dir,
         out_dir=out_dir,
         include_variants=include_variants,
+        seed=seed,
     )
     typer.echo(
         f"Exported train={summary['train_count']} ({summary['train_path']}), "
-        f"eval={summary['eval_count']} ({summary['eval_path']})"
+        f"eval={summary['eval_count']} ({summary['eval_path']}), "
+        f"benchmark={summary['benchmark_count']} ({summary['benchmark_path']})"
     )
 
 
@@ -63,8 +75,18 @@ def cmd_eval(
         "subprocess",
         help="Verifier executor backend: 'subprocess', 'docker', or 'modal'.",
     ),
+    max_chars: int = typer.Option(
+        DEFAULT_MAX_CHARS,
+        min=1,
+        help="Character threshold before shaped reward length penalty applies.",
+    ),
+    penalty_window_chars: int = typer.Option(
+        DEFAULT_PENALTY_WINDOW_CHARS,
+        min=1,
+        help="Excess character window over which length penalty saturates.",
+    ),
 ) -> None:
-    """Evaluate completions on the held-out eval split."""
+    """Evaluate completions on a held-out eval or benchmark split."""
     tasks = load_jsonl(eval_file)
     if mode == "gold":
         preds = {t.task_id: t.gold_completion_json for t in tasks}
@@ -78,7 +100,70 @@ def cmd_eval(
         raise typer.BadParameter(f"Unknown mode {mode!r}; use 'gold', 'noop', or 'file'")
 
     backend = get_executor(executor)
-    summary = evaluate_predictions(tasks, preds, executor=backend)
+    if max_chars == DEFAULT_MAX_CHARS and penalty_window_chars == DEFAULT_PENALTY_WINDOW_CHARS:
+        summary = evaluate_predictions(tasks, preds, executor=backend)
+    elif not tasks:
+        summary = evaluate_predictions(tasks, preds, executor=backend)
+    else:
+        results: list[dict[str, object]] = []
+        passes = 0
+        schema_valid = 0
+        nonce_verified = 0
+        char_lengths: list[int] = []
+        rewards: list[float] = []
+        for task in tasks:
+            ev = evaluate_completion(
+                preds.get(task.task_id, ""),
+                setup_files=task.setup_files,
+                tests_files=task.tests_files,
+                executor=backend,
+                task_id=task.task_id,
+                timeout_sec=task.timeout_sec,
+                base_image=task.base_image,
+                max_chars=max_chars,
+                penalty_window_chars=penalty_window_chars,
+            )
+            char_lengths.append(ev.char_len)
+            rewards.append(ev.sparse_reward)
+            if ev.schema_valid:
+                schema_valid += 1
+            if ev.verifier_result is not None and ev.verifier_result.nonce_verified:
+                nonce_verified += 1
+            passed = bool(
+                ev.verifier_result is not None
+                and ev.verifier_result.passed
+                and ev.verifier_result.nonce_verified
+            )
+            if passed:
+                passes += 1
+            results.append(
+                {
+                    "task_id": task.task_id,
+                    "passed": passed,
+                    "schema_valid": ev.schema_valid,
+                    "schema_error": ev.schema_error,
+                    "patch_applied": ev.patch_applied,
+                    "patch_error": ev.patch_error,
+                    "nonce_verified": bool(
+                        ev.verifier_result and ev.verifier_result.nonce_verified
+                    ),
+                    "sparse_reward": ev.sparse_reward,
+                    "shaped_reward": ev.shaped_reward,
+                    "char_len": ev.char_len,
+                }
+            )
+        n = len(tasks)
+        summary = EvalSummary(
+            num_tasks=n,
+            pass_at_1=round(passes / n, 6),
+            schema_validity_rate=round(schema_valid / n, 6),
+            nonce_verified_rate=round(nonce_verified / n, 6),
+            mean_completion_chars=round(sum(char_lengths) / n, 2),
+            zero_std_rate=0.0,
+            reward_mean=round(sum(rewards) / n, 6),
+            reward_std=round(_eval_std(rewards), 6),
+            task_results=results,
+        )
     typer.echo(summary.model_dump_json(indent=2))
 
 

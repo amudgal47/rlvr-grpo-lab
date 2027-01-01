@@ -99,10 +99,11 @@ def test_reward_hack_demo_measures_delta_of_one() -> None:
 
 def test_cli_export_and_demo(tmp_path: Path) -> None:
     runner = CliRunner()
-    res_export = runner.invoke(app, ["export", "--out-dir", str(tmp_path)])
+    res_export = runner.invoke(app, ["export", "--out-dir", str(tmp_path), "--seed", "42"])
     assert res_export.exit_code == 0, res_export.output
     assert (tmp_path / "train.jsonl").is_file()
     assert (tmp_path / "eval.jsonl").is_file()
+    assert (tmp_path / "benchmark.jsonl").is_file()
 
     res_demo = runner.invoke(app, ["reward-hack-demo", "--json"])
     assert res_demo.exit_code == 0, res_demo.output
@@ -114,12 +115,34 @@ def test_cli_eval_gold_and_noop(tmp_path: Path) -> None:
     runner = CliRunner()
     assert runner.invoke(app, ["export", "--out-dir", str(tmp_path)]).exit_code == 0
     eval_file = tmp_path / "eval.jsonl"
+    bench_file = tmp_path / "benchmark.jsonl"
 
-    res_gold = runner.invoke(app, ["eval", "--eval-file", str(eval_file), "--mode", "gold"])
+    res_gold = runner.invoke(
+        app,
+        [
+            "eval",
+            "--eval-file",
+            str(eval_file),
+            "--mode",
+            "gold",
+            "--max-chars",
+            "100",
+            "--penalty-window-chars",
+            "500",
+        ],
+    )
     assert res_gold.exit_code == 0, res_gold.output
     gold_summary = json.loads(res_gold.output)
     assert gold_summary["pass_at_1"] == 1.0
     assert gold_summary["nonce_verified_rate"] == 1.0
+    # Custom max_chars=100 reduces shaped_reward on longer gold completions.
+    assert any(r["shaped_reward"] < 1.0 for r in gold_summary["task_results"])
+
+    res_bench = runner.invoke(app, ["eval", "--eval-file", str(bench_file), "--mode", "gold"])
+    assert res_bench.exit_code == 0, res_bench.output
+    bench_summary = json.loads(res_bench.output)
+    assert bench_summary["pass_at_1"] == 1.0
+    assert bench_summary["nonce_verified_rate"] == 1.0
 
     res_noop = runner.invoke(app, ["eval", "--eval-file", str(eval_file), "--mode", "noop"])
     assert res_noop.exit_code == 0, res_noop.output
