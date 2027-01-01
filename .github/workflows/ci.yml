@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -16,6 +19,7 @@ defaults:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,11 +35,13 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
       - run: uv run ruff check src/ tests/
 
   test-cpu:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,11 +57,13 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
       - run: uv run pytest tests/ -v
 
   eval-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,9 +79,20 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - run: uv sync
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
       - run: uv run rlvr export
-      - run: uv run rlvr eval --mode gold
+      - run: |
+          uv run rlvr eval --mode gold > /tmp/rlvr-gold-eval.json
+          uv run python -c '
+          import json
+          from pathlib import Path
+          data = json.loads(Path("/tmp/rlvr-gold-eval.json").read_text())
+          assert data["pass_at_1"] == 1.0, data
+          assert data["schema_validity_rate"] == 1.0, data
+          assert data["nonce_verified_rate"] == 1.0, data
+          print("gold eval gate passed:", {k: data[k] for k in ("num_tasks", "pass_at_1", "schema_validity_rate", "nonce_verified_rate")})
+          '
       - run: |
           uv run rlvr reward-hack-demo --json | uv run python -c '
           import json, sys

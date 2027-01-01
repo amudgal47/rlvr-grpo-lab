@@ -1,6 +1,6 @@
 [project]
 name = "rlvr-grpo-lab"
-version = "0.1.0"
+version = "0.1.1"
 description = "RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.1) with strict JSON completion contracts, nonce-authenticated verifier rewards, and pluggable CPU/Docker/Modal executors."
 license = { file = "LICENSE" }
 readme = "README.md"
