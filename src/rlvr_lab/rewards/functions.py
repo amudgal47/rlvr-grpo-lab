@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -169,7 +170,12 @@ def _resolve_no_symlink_target(workspace_dir: Path, rel: str) -> Path:
 def _read_regular_nofollow(target: Path, rel: str) -> str:
     """Read UTF-8 text from an existing regular file without following symlinks."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(target, flags)
+    try:
+        fd = os.open(target, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"symlink forbidden in patch path: {rel!r}") from exc
+        raise
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -185,7 +191,7 @@ def apply_patch_action(workspace_dir: Path, action: PatchAction) -> dict[str, ob
 
     Uses ``tiny-agent-sandbox`` ``v0.2.1`` helpers (``apply_exact_patch``,
     ``check_no_special_files``, ``validate_relative_path``) with symlink-free component
-    checks and atomic temp-file writes for ``create``.
+    checks and atomic non-overwrite hardlink creation (mode ``0o644``) for ``create``.
     """
     try:
         rel = validate_relative_path(action.path, allow_dot=False)
@@ -214,10 +220,11 @@ def apply_patch_action(workspace_dir: Path, action: PatchAction) -> dict[str, ob
             ) as tmp:
                 tmp_name = tmp.name
                 tmp.write(action.new)
-            if os.path.lexists(target):
-                raise ValueError(f"refusing to overwrite existing file: {rel!r}")
-            os.replace(tmp_name, target)
-            tmp_name = None
+            os.chmod(tmp_name, 0o644)
+            try:
+                os.link(tmp_name, target)
+            except FileExistsError as exc:
+                raise ValueError(f"refusing to overwrite existing file: {rel!r}") from exc
         finally:
             if tmp_name is not None and os.path.exists(tmp_name):
                 os.unlink(tmp_name)

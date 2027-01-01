@@ -182,6 +182,39 @@ def test_unified_diff_parses_create_and_delete() -> None:
             "--- a/bad.py\n+++ /dev/null\n@@ -1,1 +1,1 @@\n-old\n+new\n"
         )
 
+    # Deleting a SQL comment starting with "-- " renders as "--- ..." inside a hunk.
+    sql_diff = (
+        "--- a/schema.sql\n"
+        "+++ b/schema.sql\n"
+        "@@ -1,3 +1,2 @@\n"
+        " SELECT 1;\n"
+        "--- old comment\n"
+        " SELECT 2;\n"
+    )
+    sql_actions = unified_diff_to_patch_actions(sql_diff)
+    assert len(sql_actions) == 1
+    assert sql_actions[0].mode == "modify"
+    assert sql_actions[0].old == "SELECT 1;\n-- old comment\nSELECT 2;\n"
+    assert sql_actions[0].new == "SELECT 1;\nSELECT 2;\n"
+
+    # Pure-insertion modify hunk must be rejected instead of silently dropped.
+    with pytest.raises(ValueError, match="pure-insertion modify hunk"):
+        unified_diff_to_patch_actions(
+            "--- a/app.py\n+++ b/app.py\n@@ -1,0 +1,2 @@\n+x = 1\n+y = 2\n"
+        )
+
+    # Unexpected +/-/space lines outside hunks must be rejected.
+    with pytest.raises(ValueError, match="outside hunk"):
+        unified_diff_to_patch_actions(
+            "--- a/app.py\n+++ b/app.py\n+stray\n@@ -1,1 +1,1 @@\n-a\n+b\n"
+        )
+
+    # Truncated hunk must be rejected.
+    with pytest.raises(ValueError, match="truncated diff hunk"):
+        unified_diff_to_patch_actions(
+            "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,1 @@\n-a\n"
+        )
+
 
 def test_exported_task_category_default_and_benchmark_split() -> None:
     task = ExportedTask(

@@ -44,7 +44,13 @@ VRAM_ENV_VARS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class GrpoRunSettings:
-    """Validated pure-Python configuration passed to LoRA + TRL GRPOConfig."""
+    """Validated pure-Python configuration passed to LoRA + TRL GRPOConfig.
+
+    Note: ``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper.
+    ``kl_coef`` and ``entropy_coef`` are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
+    (``trl>=1.3.0`` has not been imported or verified on GPU here); ``run_training()`` fails
+    closed with ``NotImplementedError`` if either coefficient is non-zero.
+    """
 
     model_name: str = DEFAULT_MODEL_NAME
     train_file: str = "data/train.jsonl"
@@ -141,6 +147,12 @@ def build_grpo_settings(
     """Build a GRPO configuration enforcing all mandatory VRAM and tokenizer guardrails."""
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("model_name must be a non-empty string")
+    if not isinstance(train_file, (str, Path)) or not str(train_file).strip():
+        raise ValueError("train_file must be a non-empty string or Path")
+    if not isinstance(output_dir, (str, Path)) or not str(output_dir).strip():
+        raise ValueError("output_dir must be a non-empty string or Path")
+    if not isinstance(smoke_test, bool):
+        raise ValueError("smoke_test must be a boolean")
     max_completion_length = _validate_positive_int(max_completion_length, "max_completion_length")
     max_chars = _validate_positive_int(max_chars, "max_chars")
     penalty_window_chars = _validate_positive_int(penalty_window_chars, "penalty_window_chars")
@@ -212,8 +224,8 @@ _CONFIG_ALLOWED_KEYS = frozenset(
 )
 
 
-def load_grpo_config(path: Path | str) -> GrpoRunSettings:
-    """Load and validate a ``GrpoRunSettings`` config from a YAML or JSON file."""
+def _load_raw_config_dict(path: Path | str) -> dict[str, Any]:
+    """Read, parse, and allowlist-check a YAML or JSON config mapping."""
     cfg_path = Path(path)
     raw_text = cfg_path.read_text(encoding="utf-8")
     suffix = cfg_path.suffix.lower()
@@ -231,7 +243,12 @@ def load_grpo_config(path: Path | str) -> GrpoRunSettings:
     unknown = sorted(set(parsed) - _CONFIG_ALLOWED_KEYS)
     if unknown:
         raise ValueError(f"Unknown config keys in {cfg_path}: {unknown}")
-    return build_grpo_settings(**parsed)
+    return parsed
+
+
+def load_grpo_config(path: Path | str) -> GrpoRunSettings:
+    """Load and validate a ``GrpoRunSettings`` config from a YAML or JSON file."""
+    return build_grpo_settings(**_load_raw_config_dict(path))
 
 
 def format_prompt_with_chat_template(
@@ -303,7 +320,20 @@ def apply_vram_env(settings: GrpoRunSettings) -> None:
 
 
 def run_training(settings: GrpoRunSettings) -> Path:
-    """Run GRPO LoRA training on GPU using lazy imports for heavy ML packages."""
+    """Run GRPO LoRA training on GPU using lazy imports for heavy ML packages.
+
+    Raises ``NotImplementedError`` if ``kl_coef > 0.0`` or ``entropy_coef > 0.0``, because
+    those coefficients are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
+    (``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper only).
+    """
+    if settings.kl_coef > 0.0 or settings.entropy_coef > 0.0:
+        raise NotImplementedError(
+            "kl_coef and entropy_coef are not yet wired into TRL GRPOConfig/GRPOTrainer "
+            "(apply_policy_regularizers() is a pure-Python offline/post-hoc reward helper only, "
+            "and trl>=1.3.0 has not been imported/verified on GPU here). "
+            "Set kl_coef=0.0 and entropy_coef=0.0 to run GRPO training without silently "
+            "ignoring regularization."
+        )
     apply_vram_env(settings)
     try:
         from datasets import Dataset  # type: ignore[import-not-found]
@@ -380,12 +410,26 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--learning-rate", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--max-chars", type=int, default=argparse.SUPPRESS)
     parser.add_argument("--penalty-window-chars", type=int, default=argparse.SUPPRESS)
-    parser.add_argument("--kl-coef", type=float, default=argparse.SUPPRESS)
-    parser.add_argument("--entropy-coef", type=float, default=argparse.SUPPRESS)
-    parser.add_argument("--enable-thinking", action="store_true", default=argparse.SUPPRESS)
+    parser.add_argument(
+        "--kl-coef",
+        type=float,
+        default=argparse.SUPPRESS,
+        help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
+    )
+    parser.add_argument(
+        "--entropy-coef",
+        type=float,
+        default=argparse.SUPPRESS,
+        help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
+    )
+    parser.add_argument(
+        "--enable-thinking",
+        action=argparse.BooleanOptionalAction,
+        default=argparse.SUPPRESS,
+    )
     parser.add_argument(
         "--smoke-test",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=argparse.SUPPRESS,
         help="Force max_steps=2",
     )
@@ -394,10 +438,9 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_cli(argv)
-    overrides: dict[str, Any] = {}
+    raw_cfg: dict[str, Any] = {}
     if args.config is not None:
-        base = load_grpo_config(args.config)
-        overrides = {k: getattr(base, k) for k in _CONFIG_ALLOWED_KEYS}
+        raw_cfg = _load_raw_config_dict(args.config)
 
     cli_map = {
         "model_name": "model_name",
@@ -415,11 +458,14 @@ def main(argv: list[str] | None = None) -> int:
         "enable_thinking": "enable_thinking",
         "smoke_test": "smoke_test",
     }
-    for attr_name, key_name in cli_map.items():
-        if hasattr(args, attr_name):
-            overrides[key_name] = getattr(args, attr_name)
+    cli_overrides = {
+        key_name: getattr(args, attr_name)
+        for attr_name, key_name in cli_map.items()
+        if hasattr(args, attr_name)
+    }
+    merged = raw_cfg | cli_overrides
 
-    settings = build_grpo_settings(**overrides)
+    settings = build_grpo_settings(**merged)
     run_training(settings)
     return 0
 

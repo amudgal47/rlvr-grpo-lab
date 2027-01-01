@@ -1,4 +1,10 @@
-"""Thin pluggable launcher for dedicated Runcrate GPU instances with native Docker."""
+"""Thin pluggable launcher for dedicated Runcrate GPU instances with native Docker.
+
+Note: ``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper.
+``--kl-coef`` and ``--entropy-coef`` are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
+(``trl>=1.3.0`` has not been imported/verified on GPU here); passing non-zero values fails
+closed with ``NotImplementedError`` inside ``run_training()``.
+"""
 
 from __future__ import annotations
 
@@ -87,8 +93,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)
     parser.add_argument("--penalty-window-chars", type=int, default=DEFAULT_PENALTY_WINDOW_CHARS)
-    parser.add_argument("--kl-coef", type=float, default=0.0)
-    parser.add_argument("--entropy-coef", type=float, default=0.0)
+    parser.add_argument(
+        "--kl-coef",
+        type=float,
+        default=0.0,
+        help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
+    )
+    parser.add_argument(
+        "--entropy-coef",
+        type=float,
+        default=0.0,
+        help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
+    )
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Print config and command only")

@@ -30,6 +30,7 @@ from rlvr_lab.train.train_grpo import (
     build_training_rows,
     format_prompt_with_chat_template,
     load_grpo_config,
+    run_training,
 )
 from rlvr_lab.train.train_grpo import (
     main as train_main,
@@ -120,12 +121,25 @@ def test_modal_invalid_reward_mode_raises_value_error() -> None:
 def test_build_grpo_settings_validates_hyperparameters() -> None:
     with pytest.raises(ValueError, match="model_name"):
         build_grpo_settings(model_name="   ")
+    with pytest.raises(ValueError, match="train_file"):
+        build_grpo_settings(train_file="   ")
+    with pytest.raises(ValueError, match="output_dir"):
+        build_grpo_settings(output_dir="")
+    with pytest.raises(ValueError, match="smoke_test"):
+        build_grpo_settings(smoke_test="false")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="max_completion_length"):
         build_grpo_settings(max_completion_length=0)
     with pytest.raises(ValueError, match="learning_rate"):
         build_grpo_settings(learning_rate=0.0)
     with pytest.raises(ValueError, match="learning_rate"):
         build_grpo_settings(learning_rate=-1e-5)
+
+
+def test_run_training_fails_closed_for_nonzero_regularizers() -> None:
+    with pytest.raises(NotImplementedError, match="kl_coef"):
+        run_training(build_grpo_settings(kl_coef=0.05))
+    with pytest.raises(NotImplementedError, match="entropy_coef"):
+        run_training(build_grpo_settings(entropy_coef=0.01))
 
 
 def test_build_training_rows_serializes_json_and_roundtrips_rewards() -> None:
@@ -234,6 +248,29 @@ def test_load_grpo_config_yaml_and_json_and_cli(
     assert captured[0].max_steps == 2  # type: ignore[attr-defined]
     assert captured[0].max_chars == 750  # type: ignore[attr-defined]
     assert captured[0].kl_coef == pytest.approx(0.05)  # type: ignore[attr-defined]
+
+    # --no-smoke-test and --no-enable-thinking override YAML true values and preserve max_steps.
+    true_cfg = tmp_path / "true_flags.yaml"
+    true_cfg.write_text(
+        "smoke_test: true\n"
+        "enable_thinking: true\n"
+        "max_steps: 12\n",
+        encoding="utf-8",
+    )
+    captured.clear()
+    assert (
+        train_main(["--config", str(true_cfg), "--no-smoke-test", "--no-enable-thinking"]) == 0
+    )
+    assert len(captured) == 1
+    assert captured[0].smoke_test is False  # type: ignore[attr-defined]
+    assert captured[0].max_steps == 12  # type: ignore[attr-defined]
+    assert captured[0].enable_thinking is False  # type: ignore[attr-defined]
+
+    # String "false" for smoke_test in YAML must be rejected rather than treated as truthy.
+    bad_smoke = tmp_path / "bad_smoke.yaml"
+    bad_smoke.write_text('smoke_test: "false"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="smoke_test"):
+        load_grpo_config(bad_smoke)
 
 
 def test_runcrate_command_includes_new_reward_and_template_flags() -> None:

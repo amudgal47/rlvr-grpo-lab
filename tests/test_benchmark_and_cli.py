@@ -85,6 +85,15 @@ def test_evaluate_predictions_metrics() -> None:
     assert summary.zero_std_rate == 0.5
     assert summary.mean_completion_chars > 0
 
+    custom_summary = evaluate_predictions(
+        [task_a],
+        {"t-a": task_a.gold_completion_json},
+        executor=HardenedSubprocessExecutor(),
+        max_chars=50,
+        penalty_window_chars=200,
+    )
+    assert custom_summary.task_results[0]["shaped_reward"] < 1.0
+
 
 def test_reward_hack_demo_measures_delta_of_one() -> None:
     report = run_reward_hack_demo(executor=HardenedSubprocessExecutor())

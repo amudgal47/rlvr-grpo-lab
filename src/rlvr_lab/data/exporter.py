@@ -112,26 +112,45 @@ def _strip_diff_prefix(header: str) -> str:
 
 
 def _collect_hunk_lines(
-    lines: list[str], idx: int, rel: str
+    lines: list[str],
+    idx: int,
+    rel: str,
+    old_remaining: int,
+    new_remaining: int,
 ) -> tuple[list[str], list[str], int]:
-    """Read one unified-diff hunk body and return ``(old_parts, new_parts, next_idx)``."""
+    """Read one unified-diff hunk body using hunk line counts."""
     old_parts: list[str] = []
     new_parts: list[str] = []
-    while idx < len(lines) and not lines[idx].startswith(("@@ ", "--- ")):
+    while old_remaining > 0 or new_remaining > 0:
+        if idx >= len(lines):
+            raise ValueError(f"truncated diff hunk in {rel}")
         hline = lines[idx]
         idx += 1
         if hline.startswith("\\"):
             continue
         tag, body = hline[0], hline[1:]
         if tag == " ":
+            if old_remaining <= 0 or new_remaining <= 0:
+                raise ValueError(f"hunk line count overflow (context) in {rel}")
             old_parts.append(body)
             new_parts.append(body)
+            old_remaining -= 1
+            new_remaining -= 1
         elif tag == "-":
+            if old_remaining <= 0:
+                raise ValueError(f"hunk line count overflow (removal) in {rel}")
             old_parts.append(body)
+            old_remaining -= 1
         elif tag == "+":
+            if new_remaining <= 0:
+                raise ValueError(f"hunk line count overflow (addition) in {rel}")
             new_parts.append(body)
+            new_remaining -= 1
         else:
             raise ValueError(f"unexpected diff prefix {tag!r} in {rel}")
+    # Consume optional trailing "\ No newline at end of file" marker.
+    if idx < len(lines) and lines[idx].startswith("\\"):
+        idx += 1
     return old_parts, new_parts, idx
 
 
@@ -158,15 +177,24 @@ def unified_diff_to_patch_actions(patch_text: str) -> list[PatchAction]:
             rel = _strip_diff_prefix(new_hdr)
             new_parts: list[str] = []
             while idx < len(lines) and not lines[idx].startswith("--- "):
-                if not lines[idx].startswith("@@ "):
+                if lines[idx].startswith("@@ "):
+                    m = _HUNK_RE.match(lines[idx])
+                    if not m:
+                        raise ValueError(f"invalid hunk header: {lines[idx]!r}")
+                    old_remaining = int(m.group(2)) if m.group(2) is not None else 1
+                    new_remaining = int(m.group(4)) if m.group(4) is not None else 1
+                    h_old, h_new, idx = _collect_hunk_lines(
+                        lines, idx + 1, rel, old_remaining, new_remaining
+                    )
+                    if h_old:
+                        raise ValueError(f"create diff must not contain removed lines in {rel!r}")
+                    new_parts.extend(h_new)
+                elif lines[idx].startswith(("+", "-", " ")):
+                    raise ValueError(
+                        f"unexpected diff line outside hunk in {rel}: {lines[idx]!r}"
+                    )
+                else:
                     idx += 1
-                    continue
-                if not _HUNK_RE.match(lines[idx]):
-                    raise ValueError(f"invalid hunk header: {lines[idx]!r}")
-                h_old, h_new, idx = _collect_hunk_lines(lines, idx + 1, rel)
-                if h_old:
-                    raise ValueError(f"create diff must not contain removed lines in {rel!r}")
-                new_parts.extend(h_new)
             actions.append(
                 PatchAction(path=rel, mode="create", old=None, new="".join(new_parts))
             )
@@ -176,28 +204,41 @@ def unified_diff_to_patch_actions(patch_text: str) -> list[PatchAction]:
             rel = _strip_diff_prefix(old_hdr)
             old_parts: list[str] = []
             while idx < len(lines) and not lines[idx].startswith("--- "):
-                if not lines[idx].startswith("@@ "):
+                if lines[idx].startswith("@@ "):
+                    m = _HUNK_RE.match(lines[idx])
+                    if not m:
+                        raise ValueError(f"invalid hunk header: {lines[idx]!r}")
+                    old_remaining = int(m.group(2)) if m.group(2) is not None else 1
+                    new_remaining = int(m.group(4)) if m.group(4) is not None else 1
+                    h_old, h_new, idx = _collect_hunk_lines(
+                        lines, idx + 1, rel, old_remaining, new_remaining
+                    )
+                    if h_new:
+                        raise ValueError(f"delete diff must not contain added lines in {rel!r}")
+                    old_parts.extend(h_old)
+                elif lines[idx].startswith(("+", "-", " ")):
+                    raise ValueError(
+                        f"unexpected diff line outside hunk in {rel}: {lines[idx]!r}"
+                    )
+                else:
                     idx += 1
-                    continue
-                if not _HUNK_RE.match(lines[idx]):
-                    raise ValueError(f"invalid hunk header: {lines[idx]!r}")
-                h_old, h_new, idx = _collect_hunk_lines(lines, idx + 1, rel)
-                if h_new:
-                    raise ValueError(f"delete diff must not contain added lines in {rel!r}")
-                old_parts.extend(h_old)
             old_text = "".join(old_parts) if old_parts else None
             actions.append(PatchAction(path=rel, mode="delete", old=old_text, new=None))
             continue
 
         rel = _strip_diff_prefix(new_hdr)
         while idx < len(lines) and not lines[idx].startswith("--- "):
-            if not lines[idx].startswith("@@ "):
-                idx += 1
-                continue
-            if not _HUNK_RE.match(lines[idx]):
-                raise ValueError(f"invalid hunk header: {lines[idx]!r}")
-            h_old, h_new, idx = _collect_hunk_lines(lines, idx + 1, rel)
-            if h_old:
+            if lines[idx].startswith("@@ "):
+                m = _HUNK_RE.match(lines[idx])
+                if not m:
+                    raise ValueError(f"invalid hunk header: {lines[idx]!r}")
+                old_remaining = int(m.group(2)) if m.group(2) is not None else 1
+                new_remaining = int(m.group(4)) if m.group(4) is not None else 1
+                h_old, h_new, idx = _collect_hunk_lines(
+                    lines, idx + 1, rel, old_remaining, new_remaining
+                )
+                if not h_old:
+                    raise ValueError(f"pure-insertion modify hunk is not supported in {rel!r}")
                 actions.append(
                     PatchAction(
                         path=rel,
@@ -206,6 +247,10 @@ def unified_diff_to_patch_actions(patch_text: str) -> list[PatchAction]:
                         new="".join(h_new),
                     )
                 )
+            elif lines[idx].startswith(("+", "-", " ")):
+                raise ValueError(f"unexpected diff line outside hunk in {rel}: {lines[idx]!r}")
+            else:
+                idx += 1
 
     if not actions:
         raise ValueError("unified diff yielded no exact patch actions")

@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict
 from rlvr_lab.data.exporter import ExportedTask
 from rlvr_lab.rewards.executor import HardenedSubprocessExecutor, VerifierExecutor
 from rlvr_lab.rewards.functions import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_PENALTY_WINDOW_CHARS,
     evaluate_completion,
     naive_unhardened_regex_reward,
     shaped_verifier_reward,
@@ -61,6 +63,8 @@ def evaluate_predictions(
     *,
     executor: VerifierExecutor | None = None,
     grouped_completions: Mapping[str, Sequence[str]] | None = None,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    penalty_window_chars: int = DEFAULT_PENALTY_WINDOW_CHARS,
 ) -> EvalSummary:
     """Evaluate single completions (pass@1) and optional GRPO groups (zero_std_rate)."""
     if not tasks:
@@ -94,6 +98,8 @@ def evaluate_predictions(
             task_id=task.task_id,
             timeout_sec=task.timeout_sec,
             base_image=task.base_image,
+            max_chars=max_chars,
+            penalty_window_chars=penalty_window_chars,
         )
         char_lengths.append(ev.char_len)
         rewards.append(ev.sparse_reward)
@@ -138,6 +144,8 @@ def evaluate_predictions(
                     task_id=task.task_id,
                     timeout_sec=task.timeout_sec,
                     base_image=task.base_image,
+                    max_chars=max_chars,
+                    penalty_window_chars=penalty_window_chars,
                 ).sparse_reward
                 for cand in group
             ]

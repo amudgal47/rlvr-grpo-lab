@@ -58,7 +58,7 @@ flowchart TD
 
 Key architectural separation:
 - **Zero trainer-process execution:** Model-generated patches are never imported or executed in the Python process running `GRPOTrainer` or `rlvr eval`.
-- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 99 active CPU tests run fast without CUDA or Docker (`pyarrow` round-trip table test skips cleanly when `pyarrow` is absent).
+- **Pure-Python CPU testability:** `train_grpo.py`, `runcrate_job.py`, and `modal_app.py` isolate heavy optional dependencies (`torch`, `transformers`, `datasets`, `trl`, `peft`, `liger-kernel`, `modal`) behind lazy imports inside runtime entrypoints so all 101 active CPU tests run fast without CUDA or Docker (`pyarrow` round-trip table test skips cleanly when `pyarrow` is absent).
 
 ---
 
@@ -106,7 +106,7 @@ Each JSONL row validates with `ConfigDict(extra="forbid")` and stores:
 - `expected_files`, `gold_completion_json`, `timeout_sec` (default `15`), `base_image` (default `"tiny-agent-sandbox-py:local"`)
 
 ### Unified Diff Conversion (`unified_diff_to_patch_actions`)
-Converts `tiny-agent-sandbox` `solution.patch` files into `PatchAction` entries (`modify`, `create`, or `delete`), validating `--- ` / `+++ ` headers and `@@ -a,b +c,d @@` hunk headers, skipping `\ No newline at end of file` markers, mapping `--- /dev/null` to `mode="create"` and `+++ /dev/null` to `mode="delete"`, and rejecting malformed diffs (both `/dev/null`, `-` lines in create, `+` lines in delete). Directory reads invoke `agent_sandbox.runtime.safety.check_no_special_files` and skip `__pycache__`.
+Converts `tiny-agent-sandbox` `solution.patch` files into `PatchAction` entries (`modify`, `create`, or `delete`), validating `--- ` / `+++ ` headers and `@@ -a,b +c,d @@` hunk headers, tracking `old_remaining`/`new_remaining` line counts so deleting a line starting with `-- ` (`--- ...`) never terminates a hunk early, skipping `\ No newline at end of file` markers, mapping `--- /dev/null` to `mode="create"` and `+++ /dev/null` to `mode="delete"`, and rejecting malformed diffs (both `/dev/null`, `-` lines in create, `+` lines in delete, pure-insertion `modify` hunks, stray `+`/`-`/` ` lines outside hunks, and truncated hunks). Directory reads invoke `agent_sandbox.runtime.safety.check_no_special_files` and skip `__pycache__`.
 
 ### Exact Checked-In Split (`data/train.jsonl`, `data/eval.jsonl`, `data/benchmark.jsonl`, `seed=42`)
 
@@ -182,13 +182,15 @@ Then:
 Runs `python -B -m unittest discover -s <tests>` directly with `PYTHONPATH=<ws>` and scores `1.0` when `agent_sandbox.verifier.scorer.parse_unittest_output` parses a passing summary footer. **Never use for training.**
 
 ### 5.4 `apply_policy_regularizers`
-Pure-Python helper clipped to `[0.0, 1.0]`:
+Pure-Python **offline/post-hoc reward helper** clipped to `[0.0, 1.0]`:
 $$R = \text{clip}\!\left(R_{\text{verify}} - c_{\text{KL}} \cdot \max(\text{KL}, 0.0) + c_{\text{ent}} \cdot H,\; 0.0,\; 1.0\right)$$
 Positive `kl_coef` penalizes drift from the reference policy (negative KL estimates clamp to `0.0`); positive `entropy_coef` adds an exploration bonus proportional to policy entropy.
 
+**Important:** `kl_coef` and `entropy_coef` are **not yet wired into `TRL GRPOConfig`/`GRPOTrainer`** (`trl>=1.3.0` has not been imported or verified on GPU here). `run_training()` fails closed with `NotImplementedError` whenever either coefficient is `> 0.0`.
+
 ### Anti-Cheat Invariants
 - Invalid JSON, prose, markdown fences, or outer `<think>` blocks score `0.0` before any temp directory or subprocess is created.
-- Patch targets are constrained by `validate_relative_path` + `apply_patch_action` (`modify` delegates to `apply_exact_patch`; `create`/`delete` check `check_no_special_files`, symlink-free components, root containment, non-overwrite/regular-file checks, and atomic temp-file writes). Cannot edit `tests/` or `.git/` or escape workspace.
+- Patch targets are constrained by `validate_relative_path` + `apply_patch_action` (`modify` delegates to `apply_exact_patch`; `create`/`delete` check `check_no_special_files`, symlink-free components, root containment, non-overwrite atomic `os.link` creation with mode `0o644` / regular-file checks, and `ELOOP`-to-`ValueError` symlink rejection). Cannot edit `tests/` or `.git/` or escape workspace.
 - A spoofed `sys.stderr.write("Ran 2 tests...\nOK\n"); os._exit(0)` fails `child_completed` (`passed=False`) under `sparse_verifier_reward` (`0.0`) and earns only schema credit (`0.2`) under `shaped_verifier_reward`.
 - Unverified envelopes (`nonce_verified=False`) zero out both `sparse` (`0.0`) and verifier/clean-exec components of `shaped`.
 
@@ -217,7 +219,7 @@ Source: `src/rlvr_lab/train/train_grpo.py`
 | `smoke_test=True` | `max_steps=2`, `save_strategy="no"`, skips `trainer.save_model` / `tokenizer.save_pretrained` | Fast fail-safe gate without saving throwaway checkpoints |
 
 ### Qwen3 `<think>` Template Handling
-`train_grpo.py` provides `format_prompt_with_chat_template(prompt, tokenizer, enable_thinking=False)` and wires it into `build_training_rows()` and `run_training()`. When a tokenizer is supplied, it calls `apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)` with safe fallback if `tokenizer` is `None` or rejects `enable_thinking`. Set `enable_thinking: true` only if changing the completion parser to allow reasoning blocks. YAML/JSON configs load via `load_grpo_config(path)` (`--config PATH`), supporting `max_chars`, `penalty_window_chars`, `kl_coef`, `entropy_coef`, and `enable_thinking`.
+`train_grpo.py` provides `format_prompt_with_chat_template(prompt, tokenizer, enable_thinking=False)` and wires it into `build_training_rows()` and `run_training()`. When a tokenizer is supplied, it calls `apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True, enable_thinking=enable_thinking)` with safe fallback if `tokenizer` is `None` or rejects `enable_thinking`. Set `enable_thinking: true` only if changing the completion parser to allow reasoning blocks. YAML/JSON configs load via `_load_raw_config_dict(path)` / `load_grpo_config(path)` (`--config PATH`), merge with CLI overrides before a single `build_grpo_settings(**merged)` call (supporting `--no-smoke-test` / `--no-enable-thinking` via `BooleanOptionalAction`), and validate `max_chars`, `penalty_window_chars`, `kl_coef`, `entropy_coef`, `smoke_test` (`bool`), `train_file`/`output_dir` (non-empty), and `enable_thinking` (`bool`). Non-zero `kl_coef`/`entropy_coef` fail closed inside `run_training()` until wired into `TRL GRPOConfig`/`GRPOTrainer`.
 
 ---
 
@@ -245,4 +247,4 @@ Verified baselines (`seed=42`):
 3. **Single-UID container limit:** Same-UID hostile code inside a Docker container can attempt interpreter monkeypatching or `/proc` inspection (see `tiny-agent-sandbox`'s `grader_driver.py` threat model).
 4. **macOS `RLIMIT_AS` warning:** Local Darwin hosts emit warnings when `RLIMIT_AS` cannot be lowered for Python; Linux containers/Docker remain the intended enforcement target.
 5. **Synthetic benchmark scale:** While scaled to 76 tasks (53 train / 16 eval / 7 benchmark across 7 categories), the corpus remains compact and programmatic; multi-file real-world repository tasks require future expansion.
-6. **`evaluate_predictions()` length-penalty forwarding:** `rlvr eval` honors `--max-chars` and `--penalty-window-chars` directly in `cli.py`; `eval/benchmark.py:evaluate_predictions()` still uses default `max_chars`/`penalty_window_chars` when invoked directly as a Python API.
+6. **Unwired regularizers in `GRPOTrainer`:** `apply_policy_regularizers()` is a pure-Python offline/post-hoc reward helper only. `kl_coef` and `entropy_coef` are **not yet wired into `TRL GRPOConfig`/`GRPOTrainer`** (`trl>=1.3.0` has not been imported/verified on GPU here); `run_training()` raises `NotImplementedError` if either is non-zero.
