@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from agent_sandbox.runtime.safety import check_no_special_files
+from agent_sandbox.runtime.safety import check_no_special_files, redact_secrets, truncate_utf8
 from agent_sandbox.schemas.models import CheckResult, TaskManifest, VerifierResult
 from agent_sandbox.tasks import LoadedTask
 from agent_sandbox.verifier import grader_driver as _grader_driver_mod
@@ -665,7 +665,7 @@ class gVisorExecutor:
             self._check_runtime_available()
 
         nonce = secrets.token_hex(16)
-        container_name = f"rlvr-gvisor-{safe_task_id[:32]}-{nonce[:12]}"
+        container_name = f"rlvr-gvisor-{safe_task_id[:32]}-{secrets.token_hex(6)}"
         cmd_timeout = timeout_sec + 10
 
         with tempfile.TemporaryDirectory(prefix=f"rlvr-gvisor-{safe_task_id}-") as tmp:
@@ -738,7 +738,10 @@ class gVisorExecutor:
         if exit_code not in (0, None) and not result.passed:
             extra_log = f"gvisor docker exit_code={exit_code}"
             if stderr_text.strip():
-                extra_log = f"{extra_log}\n{stderr_text.strip()}"
+                safe_stderr = truncate_utf8(
+                    redact_secrets(stderr_text.strip()), max_bytes=4096
+                )
+                extra_log = f"{extra_log}\n{safe_stderr}"
             merged = (
                 f"{result.grader_logs}\n{extra_log}".strip() if result.grader_logs else extra_log
             )
@@ -827,9 +830,11 @@ class FirecrackerExecutor:
         nonce: str,
         timeout_sec: int,
         base_image: str = "tiny-agent-sandbox-py:local",
+        run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Return deterministic JSON-serializable airgapped Firecracker microVM config."""
+        """Return JSON-serializable airgapped Firecracker microVM config."""
         safe_task_id = _sanitize_task_id(task_id)
+        run_suffix = secrets.token_hex(4) if run_id is None else _sanitize_task_id(run_id)
         return {
             "boot-source": {
                 "kernel_image_path": self.config.kernel_path or "",
@@ -851,7 +856,7 @@ class FirecrackerExecutor:
             "network-interfaces": [],
             "vsock": {
                 "guest_cid": 3,
-                "uds_path": f"/tmp/rlvr-fc-{safe_task_id}.vsock",
+                "uds_path": f"/tmp/rlvr-fc-{safe_task_id}-{run_suffix}.vsock",
                 "port": self.config.vsock_port,
             },
             "verifier": {

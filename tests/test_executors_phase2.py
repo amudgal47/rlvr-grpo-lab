@@ -9,7 +9,9 @@ from typing import Any
 
 import pytest
 from agent_sandbox.verifier.grader_driver import ENVELOPE_SENTINEL
+from typer.testing import CliRunner
 
+from rlvr_lab.cli import app as cli_app
 from rlvr_lab.rewards.executor import (
     FirecrackerConfig,
     FirecrackerExecutor,
@@ -386,3 +388,95 @@ def test_train_and_runcrate_accept_gvisor_and_firecracker_and_nonzero_reg_check(
         run_training(GrpoRunSettings(kl_coef=-0.01))
     with pytest.raises(NotImplementedError, match="entropy_coef"):
         run_training(GrpoRunSettings(entropy_coef=-0.01))
+
+
+def test_gvisor_container_name_decoupled_from_nonce(tmp_path: Path) -> None:
+    ws, td = _make_dirs(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    def fake_runner(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+        del timeout
+        name_idx = cmd.index("--name")
+        container_name = cmd[name_idx + 1]
+        nonce = _extract_env_value(cmd, "GRADER_NONCE")
+        seen.append((container_name, nonce))
+        stdout = f"{ENVELOPE_SENTINEL}{json.dumps(_valid_envelope(nonce))}\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    ex = gVisorExecutor(command_runner=fake_runner)
+    ex.verify(task_id="same-task", workspace_dir=ws, tests_dir=td)
+    ex.verify(task_id="same-task", workspace_dir=ws, tests_dir=td)
+
+    assert len(seen) == 2
+    for container_name, nonce in seen:
+        assert container_name.startswith("rlvr-gvisor-same-task-")
+        assert nonce[:12] not in container_name
+        assert nonce not in container_name
+    assert seen[0][0] != seen[1][0]
+
+
+def test_gvisor_redacts_and_truncates_stderr_on_nonzero_exit(tmp_path: Path) -> None:
+    ws, td = _make_dirs(tmp_path)
+    secret_token = "sk-proj-1234567890abcdefghijklmnop"
+    huge_noise = "x" * 10000
+
+    def failing_runner(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+        del timeout
+        stderr = f"Authorization: Bearer {secret_token}\n{huge_noise}"
+        return subprocess.CompletedProcess(cmd, 1, stdout="no envelope", stderr=stderr)
+
+    res = gVisorExecutor(command_runner=failing_runner).verify(
+        task_id="stderr-hygiene", workspace_dir=ws, tests_dir=td
+    )
+    assert res.passed is False
+    assert secret_token not in res.grader_logs
+    assert "REDACTED" in res.grader_logs or "redacted" in res.grader_logs.lower()
+    assert len(res.grader_logs.encode("utf-8")) <= 5000
+
+
+def test_firecracker_uds_path_unique_across_calls(tmp_path: Path) -> None:
+    ws, td = _make_dirs(tmp_path)
+    ex = FirecrackerExecutor(
+        config=FirecrackerConfig(
+            kernel_path="/opt/fc/vmlinux",
+            rootfs_path="/opt/fc/rootfs.ext4",
+        )
+    )
+    cfg1 = ex.build_microvm_config(
+        task_id="same-task",
+        workspace_dir=ws,
+        tests_dir=td,
+        nonce="a" * 32,
+        timeout_sec=10,
+    )
+    cfg2 = ex.build_microvm_config(
+        task_id="same-task",
+        workspace_dir=ws,
+        tests_dir=td,
+        nonce="a" * 32,
+        timeout_sec=10,
+    )
+    uds1 = cfg1["vsock"]["uds_path"]
+    uds2 = cfg2["vsock"]["uds_path"]
+    assert uds1.startswith("/tmp/rlvr-fc-same-task-") and uds1.endswith(".vsock")
+    assert uds2.startswith("/tmp/rlvr-fc-same-task-") and uds2.endswith(".vsock")
+    assert uds1 != uds2
+
+    cfg_explicit = ex.build_microvm_config(
+        task_id="same-task",
+        workspace_dir=ws,
+        tests_dir=td,
+        nonce="a" * 32,
+        timeout_sec=10,
+        run_id="run42",
+    )
+    assert cfg_explicit["vsock"]["uds_path"] == "/tmp/rlvr-fc-same-task-run42.vsock"
+
+
+def test_cli_eval_rejects_invalid_executor_cleanly(tmp_path: Path) -> None:
+    eval_file = tmp_path / "eval.jsonl"
+    eval_file.write_text("", encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(cli_app, ["eval", "--eval-file", str(eval_file), "--executor", "bogus"])
+    assert result.exit_code == 2
+    assert "Unknown executor kind" in result.output

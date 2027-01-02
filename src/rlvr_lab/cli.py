@@ -100,7 +100,10 @@ def cmd_eval(
     else:
         raise typer.BadParameter(f"Unknown mode {mode!r}; use 'gold', 'noop', or 'file'")
 
-    backend = get_executor(executor)
+    try:
+        backend = get_executor(executor)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     summary = evaluate_predictions(
         tasks,
         preds,
