@@ -359,6 +359,14 @@ def test_firecracker_missing_prerequisites_error_details(
 ) -> None:
     ws, td = _make_dirs(tmp_path)
     monkeypatch.setattr("rlvr_lab.rewards.executor.shutil.which", lambda _name: None)
+    real_exists = Path.exists
+
+    def _fake_exists(self: Path) -> bool:
+        if str(self) == "/dev/kvm":
+            return False
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", _fake_exists)
 
     ex = FirecrackerExecutor(
         config=FirecrackerConfig(
