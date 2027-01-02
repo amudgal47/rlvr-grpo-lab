@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2027-01-02T18:27:14.778638+00:00",
+  "model_name": "Qwen/Qwen3-0.6B",
+  "seed": 42,
+  "gpu_name": "Tesla T4",
+  "cost_usd": 0.0,
+  "torch_version": "2.14.1+cu130",
+  "transformers_version": "5.24.1",
+  "trl_version": "1.21.0",
+  "peft_version": "0.22.0",
+  "caveats": [
+    "executor=subprocess (non-Docker) in Kaggle free T4 notebook",
+    "max_steps=20 on 53-task train split; expect small-sample variance"
+  ],
+  "runs": [
+    {
+      "name": "base",
+      "reward_mode": "none",
+      "executor": "subprocess",
+      "max_steps": 0,
+      "kl_coef": 0.0,
+      "precision": "fp16",
+      "zero_std_rate": 0.0,
+      "wall_clock_sec": 0.0,
+      "peak_vram_gb": 2.961,
+      "eval_split": {
+        "num_tasks": 16,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.0,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 369.31,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "benchmark_split": {
+        "num_tasks": 7,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.0,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 416.57,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "curve": [],
+      "hf_repo_id": null
+    },
+    {
+      "name": "sparse",
+      "reward_mode": "sparse",
+      "executor": "subprocess",
+      "max_steps": 20,
+      "kl_coef": 0.04,
+      "precision": "fp16",
+      "zero_std_rate": 0.0,
+      "wall_clock_sec": 289.79,
+      "peak_vram_gb": 2.961,
+      "eval_split": {
+        "num_tasks": 16,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.0,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 358.69,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "benchmark_split": {
+        "num_tasks": 7,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.0,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 418.0,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "curve": [],
+      "hf_repo_id": null
+    },
+    {
+      "name": "shaped",
+      "reward_mode": "shaped",
+      "executor": "subprocess",
+      "max_steps": 20,
+      "kl_coef": 0.04,
+      "precision": "fp16",
+      "zero_std_rate": 0.0,
+      "wall_clock_sec": 316.38,
+      "peak_vram_gb": 2.961,
+      "eval_split": {
+        "num_tasks": 16,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.3125,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 345.12,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "benchmark_split": {
+        "num_tasks": 7,
+        "pass_at_1": 0.0,
+        "schema_validity_rate": 0.571429,
+        "reward_hack_rate": 0.0,
+        "mean_completion_chars": 361.43,
+        "reward_mean": 0.0,
+        "reward_std": 0.0
+      },
+      "curve": [],
+      "hf_repo_id": null
+    }
+  ]
+}

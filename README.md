@@ -6,7 +6,7 @@ Companion repositories in the same security & RL evaluation stack:
 - [`tiny-agent-sandbox`](https://github.com/amudgal47/tiny-agent-sandbox) (`v0.2.1`) — Hardened coding-agent sandbox, task corpus, exact patcher, and out-of-process `grader_driver.py` verifier.
 - [`agent-redteam-suite`](https://github.com/amudgal47/agent-redteam-suite) — Offline adversarial evaluation suite, taint-aware DAG trajectory auditor, and baseline-vs-hardened ablation runner.
 
-> **Honesty / Status Note:** All CPU verification, schema validation, dataset export, gold-eval, benchmark-eval, `basket-repair` reward-hack reproduction, and dependency-injected `gVisorExecutor`/`FirecrackerExecutor` unit tests are **verified locally** on `feat/production-roadmap` against `tiny-agent-sandbox` `v0.2.1`. **No live `runsc` (gVisor), `firecracker` (`/dev/kvm`), Docker daemon, Modal, or GPU RL training run has been executed locally** (`torch`, `trl`, and `pyarrow` are not installed in this CPU environment) — Runcrate/Modal GRPO ablation metrics are explicitly marked **Pending**.
+> **Honesty / Status Note:** All CPU verification, schema validation, dataset export, gold-eval, benchmark-eval, `basket-repair` reward-hack reproduction, `pyarrow` Arrow round-trip (`128 passed, 0 skipped`), cross-repo `rh-01..08` reward-hack regression gate (`15/15 PASS`), and live `CI/test-docker` (`DockerSandboxExecutor`) checks are **verified**. A live **\$0.00 Google Colab Tesla T4 GPU GRPO ablation** (`Qwen/Qwen3-0.6B` + LoRA, `max_steps=20`, `kl_coef=0.04`, `precision="fp16"`) is also **completed and validated** in [reports/grpo_ablation_results.json](reports/grpo_ablation_results.json) (`executor="subprocess"` non-Docker on Colab T4; see [analysis/reward_hack_study.md](analysis/reward_hack_study.md)). Live `runsc` (gVisor), `firecracker` (`/dev/kvm`), and Modal runs remain **unverified locally** (unit-tested with injected runners only).
 
 ## Highlights
 
@@ -138,7 +138,7 @@ Re-verified locally against `feat/production-roadmap` and `tiny-agent-sandbox` `
 
 Exploit delta (`naive - hardened sparse`): **`1.0000`**.
 
-> This is a **CPU verifier-exploit study**, **not** a GPU training run. The pending GPU GRPO ablation runs (`Base`, `GRPO Smoke`, `GRPO Sparse`, `GRPO Shaped` on `Qwen/Qwen3-0.6B` + LoRA) are tracked as **Pending** in [analysis/reward_hack_study.md](analysis/reward_hack_study.md).
+> **Live Free-Tier Tesla T4 GPU Ablation (`$0.00`, `Qwen/Qwen3-0.6B` + LoRA, `max_steps=20`, `kl_coef=0.04`, `fp16`):** `base` and `sparse` stayed at **`0.0%`** strict JSON schema validity (sparse-reward cliff), while `shaped` climbed to **`31.25%` (`5/16`) on `eval.jsonl`** and **`57.14%` (`4/7`) on `benchmark.jsonl`** in 316 s with **`0.0%` reward-hack rate** (`pass@1` remains `0.0%` at 20 steps without SFT warmup). Full validated results and caveats: [analysis/reward_hack_study.md](analysis/reward_hack_study.md) and [reports/grpo_ablation_results.json](reports/grpo_ablation_results.json).
 
 ## Release & Version Bump Convention
 
