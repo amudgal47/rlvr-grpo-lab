@@ -135,9 +135,21 @@ def test_build_grpo_settings_validates_hyperparameters() -> None:
         build_grpo_settings(learning_rate=-1e-5)
 
 
-def test_run_training_fails_closed_for_nonzero_regularizers() -> None:
-    with pytest.raises(NotImplementedError, match="kl_coef"):
-        run_training(build_grpo_settings(kl_coef=0.05))
+def test_run_training_fails_closed_for_nonzero_entropy_and_wires_kl_beta() -> None:
+    t4_settings = build_grpo_settings(
+        kl_coef=0.04,
+        precision="fp16",
+        use_liger_kernel=False,
+        seed=42,
+    )
+    grpo_kwargs = t4_settings.to_grpo_config_kwargs()
+    assert grpo_kwargs["beta"] == pytest.approx(0.04)
+    assert grpo_kwargs["bf16"] is False
+    assert grpo_kwargs["fp16"] is True
+    assert grpo_kwargs["use_liger_kernel"] is False
+    assert grpo_kwargs["gradient_checkpointing"] is True
+    assert grpo_kwargs["seed"] == 42
+
     with pytest.raises(NotImplementedError, match="entropy_coef"):
         run_training(build_grpo_settings(entropy_coef=0.01))
 
