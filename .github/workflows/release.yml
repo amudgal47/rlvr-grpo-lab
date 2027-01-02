@@ -1,0 +1,90 @@
+name: Release
+
+# Version bump convention:
+#   1. Bump `[project].version` in `pyproject.toml` using SemVer (X.Y.Z).
+#   2. Refresh lockfile if needed (`uv lock --check` or `uv lock`) and commit on main.
+#   3. Create and push matching annotated tag `vX.Y.Z` (e.g. `git tag v0.1.2 && git push origin v0.1.2`).
+# PyPI publishing is intentionally NOT configured yet (dry-run artifact build + GitHub Release only).
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+defaults:
+  run:
+    working-directory: rlvr-grpo-lab
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - name: Verify tag matches pyproject.toml version
+        run: |
+          TAG_NAME="$GITHUB_REF_NAME" uv run python -c '
+          import os, tomllib
+          from pathlib import Path
+          tag = os.environ["TAG_NAME"]
+          expected = tag.removeprefix("v")
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          assert version == expected, f"Tag {tag!r} does not match pyproject.toml version {version!r}"
+          print(f"Tag {tag} matches pyproject.toml version {version}")
+          '
+      - run: uv run ruff check src/ tests/
+      - run: uv run pytest tests/
+      - name: Build sdist and wheel without local editable sources
+        run: uv build --no-sources
+      - name: Verify built artifacts (dry-run; no PyPI publish configured)
+        run: |
+          ls -la dist/
+          uv run python -c '
+          from pathlib import Path
+          whls = list(Path("dist").glob("*.whl"))
+          sdists = list(Path("dist").glob("*.tar.gz"))
+          assert whls, "Missing .whl artifact in dist/"
+          assert sdists, "Missing .tar.gz sdist artifact in dist/"
+          print("Artifact check OK (dry-run; PyPI publish skipped):", [p.name for p in sorted(whls + sdists)])
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: rlvr-grpo-lab/dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Create GitHub Release from tag and auto-generated notes
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*

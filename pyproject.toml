@@ -1,7 +1,8 @@
 [project]
 name = "rlvr-grpo-lab"
-version = "0.1.0"
-description = "RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.0) with strict JSON completion contracts, nonce-authenticated verifier rewards, and pluggable CPU/Docker/Modal executors."
+version = "0.1.1"
+description = "RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.1) with strict JSON completion contracts, nonce-authenticated verifier rewards, and pluggable CPU/Docker/Modal executors."
+license = { file = "LICENSE" }
 readme = "README.md"
 authors = [
     { name = "Anant", email = "nntmdgl@gmail.com" }
@@ -11,9 +12,9 @@ dependencies = [
     "pydantic>=2.10",
     "pyyaml>=6.0",
     "typer>=0.15",
-    # Local editable dependency for macOS/local dev (pinned at v0.2.0 / d6c02e9).
+    # Local editable dependency for macOS/local dev (pinned at v0.2.1).
     # For remote GPU/CI builds, replace source with:
-    # tiny-agent-sandbox = { git = "https://github.com/<org>/tiny-agent-sandbox.git", tag = "v0.2.0" }
+    # tiny-agent-sandbox = { git = "https://github.com/amudgal47/tiny-agent-sandbox.git", tag = "v0.2.1" }
     "tiny-agent-sandbox",
 ]
 

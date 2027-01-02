@@ -10,10 +10,14 @@ import typer
 from rlvr_lab.data.exporter import DEFAULT_TASKS_DIR, export_dataset, load_jsonl
 from rlvr_lab.eval.benchmark import evaluate_predictions, run_reward_hack_demo
 from rlvr_lab.rewards.executor import get_executor
+from rlvr_lab.rewards.functions import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_PENALTY_WINDOW_CHARS,
+)
 
 app = typer.Typer(
     name="rlvr",
-    help="RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.0).",
+    help="RLVR/GRPO coding-repair lab built on hardened tiny-agent-sandbox (v0.2.1).",
     no_args_is_help=True,
 )
 
@@ -26,22 +30,28 @@ def cmd_export(
     ),
     out_dir: Path = typer.Option(
         Path("data"),
-        help="Output directory for train.jsonl and eval.jsonl.",
+        help="Output directory for train.jsonl, eval.jsonl, and benchmark.jsonl.",
     ),
     include_variants: bool = typer.Option(
         True,
         help="Include deterministic programmatic coding-repair variants.",
     ),
+    seed: int = typer.Option(
+        42,
+        help="RNG seed for deterministic variant parameterization and stratified splits.",
+    ),
 ) -> None:
-    """Export disjoint train.jsonl and eval.jsonl datasets."""
+    """Export disjoint train.jsonl, eval.jsonl, and benchmark.jsonl datasets."""
     summary = export_dataset(
         tasks_dir=tasks_dir,
         out_dir=out_dir,
         include_variants=include_variants,
+        seed=seed,
     )
     typer.echo(
         f"Exported train={summary['train_count']} ({summary['train_path']}), "
-        f"eval={summary['eval_count']} ({summary['eval_path']})"
+        f"eval={summary['eval_count']} ({summary['eval_path']}), "
+        f"benchmark={summary['benchmark_count']} ({summary['benchmark_path']})"
     )
 
 
@@ -61,10 +71,23 @@ def cmd_eval(
     ),
     executor: str = typer.Option(
         "subprocess",
-        help="Verifier executor backend: 'subprocess', 'docker', or 'modal'.",
+        help=(
+            "Verifier executor backend: 'subprocess', 'docker', 'modal', "
+            "'gvisor', or 'firecracker'."
+        ),
+    ),
+    max_chars: int = typer.Option(
+        DEFAULT_MAX_CHARS,
+        min=1,
+        help="Character threshold before shaped reward length penalty applies.",
+    ),
+    penalty_window_chars: int = typer.Option(
+        DEFAULT_PENALTY_WINDOW_CHARS,
+        min=1,
+        help="Excess character window over which length penalty saturates.",
     ),
 ) -> None:
-    """Evaluate completions on the held-out eval split."""
+    """Evaluate completions on a held-out eval or benchmark split."""
     tasks = load_jsonl(eval_file)
     if mode == "gold":
         preds = {t.task_id: t.gold_completion_json for t in tasks}
@@ -77,8 +100,17 @@ def cmd_eval(
     else:
         raise typer.BadParameter(f"Unknown mode {mode!r}; use 'gold', 'noop', or 'file'")
 
-    backend = get_executor(executor)
-    summary = evaluate_predictions(tasks, preds, executor=backend)
+    try:
+        backend = get_executor(executor)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    summary = evaluate_predictions(
+        tasks,
+        preds,
+        executor=backend,
+        max_chars=max_chars,
+        penalty_window_chars=penalty_window_chars,
+    )
     typer.echo(summary.model_dump_json(indent=2))
 
 

@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: rlvr-grpo-lab
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - run: uv run ruff check src/ tests/
+
+  test-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - run: uv run pytest tests/ -v
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - run: uv run rlvr export
+      - run: |
+          eval_tmp=""
+          bench_tmp=""
+          trap 'rm -f ${eval_tmp:+"$eval_tmp"} ${bench_tmp:+"$bench_tmp"}' EXIT
+          eval_tmp="$(mktemp)"
+          bench_tmp="$(mktemp)"
+          uv run rlvr eval --eval-file data/eval.jsonl --mode gold > "$eval_tmp"
+          uv run rlvr eval --eval-file data/benchmark.jsonl --mode gold > "$bench_tmp"
+          EVAL_TMP="$eval_tmp" BENCH_TMP="$bench_tmp" uv run python -c '
+          import json, os
+          from pathlib import Path
+          eval_tmp = Path(os.environ["EVAL_TMP"])
+          bench_tmp = Path(os.environ["BENCH_TMP"])
+          for split_path, min_count in (
+              (Path("data/train.jsonl"), 50),
+              (Path("data/eval.jsonl"), 12),
+              (Path("data/benchmark.jsonl"), 6),
+          ):
+              assert split_path.is_file(), f"missing {split_path}"
+              rows = [
+                  json.loads(ln)
+                  for ln in split_path.read_text(encoding="utf-8").splitlines()
+                  if ln.strip()
+              ]
+              assert len(rows) >= min_count, (split_path, len(rows))
+          splits = {
+              name: {
+                  json.loads(ln)["task_id"]
+                  for ln in Path(f"data/{name}.jsonl").read_text(encoding="utf-8").splitlines()
+                  if ln.strip()
+              }
+              for name in ("train", "eval", "benchmark")
+          }
+          assert splits["train"].isdisjoint(splits["eval"])
+          assert splits["train"].isdisjoint(splits["benchmark"])
+          assert splits["eval"].isdisjoint(splits["benchmark"])
+          for label, path in (("eval", eval_tmp), ("benchmark", bench_tmp)):
+              data = json.loads(path.read_text(encoding="utf-8"))
+              assert data["pass_at_1"] == 1.0, (label, data)
+              assert data["schema_validity_rate"] == 1.0, (label, data)
+              assert data["nonce_verified_rate"] == 1.0, (label, data)
+              print(
+                  f"{label} gold gate passed:",
+                  {
+                      k: data[k]
+                      for k in (
+                          "num_tasks",
+                          "pass_at_1",
+                          "schema_validity_rate",
+                          "nonce_verified_rate",
+                      )
+                  },
+              )
+          '
+      - run: |
+          uv run rlvr reward-hack-demo --json | uv run python -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          scores = data["scores"]
+          assert scores["exploit_hardened_sparse_reward"] == 0.0, scores
+          assert scores["gold_hardened_sparse_reward"] == 1.0, scores
+          print("reward-hack-demo gate passed:", scores)
+          '

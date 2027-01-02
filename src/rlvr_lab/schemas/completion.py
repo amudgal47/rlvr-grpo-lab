@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import re
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 from agent_sandbox.mcp_tools.validation import SandboxValidationError, validate_relative_path
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 _THINK_TAG_RE = re.compile(r"</?think\b", re.IGNORECASE)
 
@@ -50,13 +50,14 @@ def validate_safe_file_key(rel_path: str, *, allow_tests_prefix: bool = False) -
 
 
 class PatchAction(BaseModel):
-    """Single exact-match patch operation constrained to a validated relative workspace path."""
+    """Single patch operation (modify/create/delete) on a validated relative workspace path."""
 
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(min_length=1)
-    old: str = Field(min_length=1)
-    new: str
+    mode: Literal["modify", "create", "delete"] = "modify"
+    old: str | None = None
+    new: str | None = None
 
     @field_validator("path")
     @classmethod
@@ -65,6 +66,25 @@ class PatchAction(BaseModel):
             return validate_relative_path(value, allow_dot=False)
         except SandboxValidationError as exc:
             raise ValueError(str(exc)) from exc
+
+    @model_validator(mode="after")
+    def check_mode_fields(self) -> PatchAction:
+        if self.mode == "modify":
+            if not isinstance(self.old, str) or not self.old:
+                raise ValueError("modify patch requires non-empty string 'old'")
+            if not isinstance(self.new, str):
+                raise ValueError("modify patch requires string 'new'")
+        elif self.mode == "create":
+            if self.old is not None:
+                raise ValueError("create patch requires 'old' to be null/omitted")
+            if not isinstance(self.new, str):
+                raise ValueError("create patch requires string 'new'")
+        elif self.mode == "delete":
+            if self.new is not None:
+                raise ValueError("delete patch requires 'new' to be null/omitted")
+            if self.old is not None and not self.old:
+                raise ValueError("delete patch 'old' must be null or non-empty string")
+        return self
 
 
 class ModelCompletion(BaseModel):
