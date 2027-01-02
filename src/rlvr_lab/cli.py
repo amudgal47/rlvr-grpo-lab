@@ -121,9 +121,20 @@ def cmd_reward_hack_demo(
         "--json",
         help="Emit full machine-readable JSON output.",
     ),
+    executor: str = typer.Option(
+        "subprocess",
+        help=(
+            "Verifier executor backend: 'subprocess', 'docker', 'modal', "
+            "'gvisor', or 'firecracker'."
+        ),
+    ),
 ) -> None:
-    """Reproduce real CPU os._exit(0) + fake stderr OK reward-hack exploit vs nonce verifier."""
-    result = run_reward_hack_demo()
+    """Reproduce real os._exit(0) + fake stderr OK reward-hack exploit vs nonce verifier."""
+    try:
+        backend = get_executor(executor)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    result = run_reward_hack_demo(executor=backend)
     if as_json:
         typer.echo(json.dumps(result, indent=2))
         return

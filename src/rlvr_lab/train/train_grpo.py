@@ -48,10 +48,9 @@ VRAM_ENV_VARS: dict[str, str] = {
 class GrpoRunSettings:
     """Validated pure-Python configuration passed to LoRA + TRL GRPOConfig.
 
-    Note: ``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper.
-    ``kl_coef`` and ``entropy_coef`` are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
-    (``trl>=1.3.0`` has not been imported or verified on GPU here); ``run_training()`` fails
-    closed with ``NotImplementedError`` if either coefficient is non-zero.
+    Note: ``kl_coef`` maps directly to ``trl.GRPOConfig(beta=kl_coef)``.
+    ``entropy_coef`` is not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``;
+    ``run_training()`` fails closed with ``NotImplementedError`` if it is non-zero.
     """
 
     model_name: str = DEFAULT_MODEL_NAME
@@ -71,8 +70,12 @@ class GrpoRunSettings:
     kl_coef: float = 0.0
     entropy_coef: float = 0.0
     enable_thinking: bool = False
+    precision: Literal["bf16", "fp16"] = "bf16"
     bf16: bool = True
+    fp16: bool = False
     use_liger_kernel: bool = True
+    gradient_checkpointing: bool = True
+    seed: int = 42
     padding_side: Literal["left"] = "left"
     lora_r: int = 16
     lora_alpha: int = 32
@@ -91,8 +94,12 @@ class GrpoRunSettings:
             "gradient_accumulation_steps": self.gradient_accumulation_steps,
             "num_generations": self.num_generations,
             "max_completion_length": self.max_completion_length,
-            "bf16": self.bf16,
+            "bf16": self.precision == "bf16",
+            "fp16": self.precision == "fp16",
+            "beta": self.kl_coef,
             "use_liger_kernel": self.use_liger_kernel,
+            "gradient_checkpointing": self.gradient_checkpointing,
+            "seed": self.seed,
             "logging_steps": 1,
             "save_strategy": "no" if self.smoke_test else "steps",
             "report_to": "none",
@@ -145,6 +152,9 @@ def build_grpo_settings(
     kl_coef: float = 0.0,
     entropy_coef: float = 0.0,
     enable_thinking: bool = False,
+    precision: Literal["bf16", "fp16"] = "bf16",
+    use_liger_kernel: bool = True,
+    seed: int = 42,
 ) -> GrpoRunSettings:
     """Build a GRPO configuration enforcing all mandatory VRAM and tokenizer guardrails."""
     if not isinstance(model_name, str) or not model_name.strip():
@@ -169,6 +179,12 @@ def build_grpo_settings(
     entropy_coef = _validate_nonneg_finite_float(entropy_coef, "entropy_coef")
     if not isinstance(enable_thinking, bool):
         raise ValueError("enable_thinking must be a boolean")
+    if precision not in ("bf16", "fp16"):
+        raise ValueError(f"Unsupported precision {precision!r}; choose 'bf16' or 'fp16'")
+    if not isinstance(use_liger_kernel, bool):
+        raise ValueError("use_liger_kernel must be a boolean")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
     if reward_mode not in ("sparse", "shaped"):
         raise ValueError(f"Unsupported reward_mode {reward_mode!r}; choose 'sparse' or 'shaped'")
     if executor_kind not in EXECUTOR_CHOICES:
@@ -194,8 +210,12 @@ def build_grpo_settings(
         kl_coef=kl_coef,
         entropy_coef=entropy_coef,
         enable_thinking=enable_thinking,
-        bf16=True,
-        use_liger_kernel=True,
+        precision=precision,
+        bf16=(precision == "bf16"),
+        fp16=(precision == "fp16"),
+        use_liger_kernel=use_liger_kernel,
+        gradient_checkpointing=True,
+        seed=seed,
         padding_side="left",
         lora_r=16,
         lora_alpha=32,
@@ -221,6 +241,9 @@ _CONFIG_ALLOWED_KEYS = frozenset(
         "kl_coef",
         "entropy_coef",
         "enable_thinking",
+        "precision",
+        "use_liger_kernel",
+        "seed",
     }
 )
 
@@ -323,17 +346,16 @@ def apply_vram_env(settings: GrpoRunSettings) -> None:
 def run_training(settings: GrpoRunSettings) -> Path:
     """Run GRPO LoRA training on GPU using lazy imports for heavy ML packages.
 
-    Raises ``NotImplementedError`` if ``kl_coef != 0.0`` or ``entropy_coef != 0.0``, because
-    those coefficients are not yet wired into ``TRL GRPOConfig``/``GRPOTrainer``
-    (``apply_policy_regularizers()`` is a pure-Python offline/post-hoc reward helper only).
+    ``kl_coef`` maps directly to ``GRPOConfig(beta=kl_coef)``. Raises ``NotImplementedError``
+    if ``entropy_coef != 0.0`` because TRL does not expose a built-in entropy bonus knob.
     """
-    if settings.kl_coef != 0.0 or settings.entropy_coef != 0.0:
+    if settings.kl_coef < 0.0 or not math.isfinite(settings.kl_coef):
+        raise ValueError(f"kl_coef must be a non-negative finite number, got {settings.kl_coef!r}")
+    if settings.entropy_coef != 0.0:
         raise NotImplementedError(
-            "kl_coef and entropy_coef are not yet wired into TRL GRPOConfig/GRPOTrainer "
-            "(apply_policy_regularizers() is a pure-Python offline/post-hoc reward helper only, "
-            "and trl>=1.3.0 has not been imported/verified on GPU here). "
-            "Set kl_coef=0.0 and entropy_coef=0.0 to run GRPO training without silently "
-            "ignoring regularization."
+            "entropy_coef is not yet wired into TRL GRPOConfig/GRPOTrainer "
+            "(apply_policy_regularizers() is a pure-Python offline/post-hoc reward helper only). "
+            "Set entropy_coef=0.0 to run GRPO training without silently ignoring entropy bonus."
         )
     apply_vram_env(settings)
     try:
@@ -413,7 +435,7 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
         "--kl-coef",
         type=float,
         default=argparse.SUPPRESS,
-        help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
+        help="KL divergence penalty mapped to TRL GRPOConfig(beta=kl_coef).",
     )
     parser.add_argument(
         "--entropy-coef",
@@ -421,6 +443,19 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
         default=argparse.SUPPRESS,
         help="Not yet wired into TRL GRPOTrainer; non-zero fails closed in run_training().",
     )
+    parser.add_argument(
+        "--precision",
+        choices=("bf16", "fp16"),
+        default=argparse.SUPPRESS,
+        help="Mixed precision mode (use fp16 on Kaggle/Colab T4 sm_75 GPUs).",
+    )
+    parser.add_argument(
+        "--use-liger-kernel",
+        action=argparse.BooleanOptionalAction,
+        default=argparse.SUPPRESS,
+        help="Enable/disable Liger fused kernels (disable on older T4 if unsupported).",
+    )
+    parser.add_argument("--seed", type=int, default=argparse.SUPPRESS)
     parser.add_argument(
         "--enable-thinking",
         action=argparse.BooleanOptionalAction,
@@ -454,6 +489,9 @@ def main(argv: list[str] | None = None) -> int:
         "penalty_window_chars": "penalty_window_chars",
         "kl_coef": "kl_coef",
         "entropy_coef": "entropy_coef",
+        "precision": "precision",
+        "use_liger_kernel": "use_liger_kernel",
+        "seed": "seed",
         "enable_thinking": "enable_thinking",
         "smoke_test": "smoke_test",
     }

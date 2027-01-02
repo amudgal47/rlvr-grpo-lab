@@ -391,9 +391,11 @@ def test_train_and_runcrate_accept_gvisor_and_firecracker_and_nonzero_reg_check(
         cmd = build_runcrate_command(executor_kind=kind)  # type: ignore[arg-type]
         assert "--executor" in cmd and kind in cmd
 
-    # Phase 3 minor: run_training checks != 0.0 (not > 0.0) so even negative direct values fail.
-    with pytest.raises(NotImplementedError, match="kl_coef"):
+    # kl_coef is now wired to GRPOConfig.beta (reject negative); entropy_coef still fails closed.
+    with pytest.raises(ValueError, match="kl_coef"):
         run_training(GrpoRunSettings(kl_coef=-0.01))
+    with pytest.raises(NotImplementedError, match="entropy_coef"):
+        run_training(GrpoRunSettings(entropy_coef=-0.01))
     with pytest.raises(NotImplementedError, match="entropy_coef"):
         run_training(GrpoRunSettings(entropy_coef=-0.01))
 

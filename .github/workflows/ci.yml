@@ -145,3 +145,86 @@ jobs:
           assert scores["gold_hardened_sparse_reward"] == 1.0, scores
           print("reward-hack-demo gate passed:", scores)
           '
+
+  test-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - run: docker build -t tiny-agent-sandbox-py:local ../tiny-agent-sandbox
+      - run: uv run rlvr export
+      - run: |
+          bench_tmp="$(mktemp)"
+          trap 'rm -f "$bench_tmp"' EXIT
+          uv run rlvr eval --eval-file data/benchmark.jsonl --mode gold --executor docker > "$bench_tmp"
+          BENCH_TMP="$bench_tmp" uv run python -c '
+          import json, os
+          from pathlib import Path
+          data = json.loads(Path(os.environ["BENCH_TMP"]).read_text(encoding="utf-8"))
+          assert data["pass_at_1"] == 1.0, data
+          assert data["schema_validity_rate"] == 1.0, data
+          assert data["nonce_verified_rate"] == 1.0, data
+          print("docker benchmark gold gate passed:", data["num_tasks"])
+          '
+      - run: |
+          uv run rlvr reward-hack-demo --executor docker --json | uv run python -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          scores = data["scores"]
+          assert data["executor"] == "docker", data
+          assert scores["exploit_hardened_sparse_reward"] == 0.0, scores
+          assert scores["gold_hardened_sparse_reward"] == 1.0, scores
+          print("docker reward-hack-demo gate passed:", scores)
+          '
+
+  redteam-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: rlvr-grpo-lab
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/tiny-agent-sandbox
+          ref: v0.2.1
+          path: tiny-agent-sandbox
+      - uses: actions/checkout@v4
+        with:
+          repository: amudgal47/agent-redteam-suite
+          ref: v0.1.1
+          path: agent-redteam-suite
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "rlvr-grpo-lab/uv.lock"
+      - run: uv sync --locked
+      - run: uv sync --locked --project ../agent-redteam-suite
+      - run: |
+          uv run python scripts/run_redteam_regression.py \
+            --redteam-dir ../agent-redteam-suite \
+            --junit-out reports/redteam_gate_junit.xml \
+            --summary-out "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: redteam-gate-junit
+          path: rlvr-grpo-lab/reports/redteam_gate_junit.xml
