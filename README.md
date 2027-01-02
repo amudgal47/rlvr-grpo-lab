@@ -118,7 +118,7 @@ Supported entrypoint args for `modal_app.py`: `--reward`, `--smoke-test` (defaul
 Re-verified locally against `feat/production-roadmap` and `tiny-agent-sandbox` `v0.2.1` (no GPU training run executed locally; `torch`, `trl`, and `pyarrow` are absent in this CPU environment):
 
 - **Lint:** `uv run ruff check src/ tests/ scripts/` → `All checks passed!` (0 errors)
-- **Unit tests:** `uv run pytest tests/ -q` → `119 passed, 1 skipped` (`test_arrow_pyarrow_table_roundtrip` skipped because `pyarrow` is not installed locally)
+- **Unit tests:** `uv run pytest tests/ -q` → `120 passed, 1 skipped` (`test_arrow_pyarrow_table_roundtrip` skipped because `pyarrow` is not installed locally)
 - **Dataset export (`seed=42`):** `data/train.jsonl` (53 tasks: 4 sandbox + 49 variants), `data/eval.jsonl` (16 held-out tasks: 2 sandbox + 14 variants), `data/benchmark.jsonl` (7 held-out tasks: 1 per category), zero `task_id` overlap across all 3 splits
 - **Held-out gold evaluation (`uv run rlvr eval --eval-file data/eval.jsonl --mode gold`):**
   - `pass_at_1 = 1.0`, `schema_validity_rate = 1.0`, `nonce_verified_rate = 1.0`

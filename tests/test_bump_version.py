@@ -66,3 +66,28 @@ def test_bump_version_rejects_invalid_semver(tmp_path: Path) -> None:
         )
         assert proc.returncode != 0
         assert 'version = "0.1.1"' in (repo / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_bump_version_refuses_symlinks(tmp_path: Path) -> None:
+    repo = _make_fake_repo(tmp_path, "0.1.1")
+    outside = tmp_path / "outside.toml"
+    outside.write_text(
+        '[project]\nname = "rlvr-grpo-lab"\nversion = "0.1.1"\ndescription = "demo"\n',
+        encoding="utf-8",
+    )
+    pyproject = repo / "pyproject.toml"
+    pyproject.unlink()
+    pyproject.symlink_to(outside)
+
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "0.2.0", "--root", str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "symlink" in proc.stderr.lower()
+    assert 'version = "0.1.1"' in outside.read_text(encoding="utf-8")
+    assert '__version__ = "0.1.1"' in (repo / "src" / "rlvr_lab" / "__init__.py").read_text(
+        encoding="utf-8"
+    )

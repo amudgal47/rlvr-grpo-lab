@@ -856,7 +856,7 @@ class FirecrackerExecutor:
             "network-interfaces": [],
             "vsock": {
                 "guest_cid": 3,
-                "uds_path": f"/tmp/rlvr-fc-{safe_task_id}-{run_suffix}.vsock",
+                "uds_path": f"/tmp/rlvr-fc-{safe_task_id[:32]}-{run_suffix[:32]}.vsock",
                 "port": self.config.vsock_port,
             },
             "verifier": {
